@@ -119,6 +119,8 @@ void Application::Initialize() {
     UserImage::GetInstance().Init();
     /* 开机图：显示 2 秒后自动移除（没有设置过就什么都不做） */
     UserImage::GetInstance().ShowBootSplash(display, 2);
+    /* 聊天背景图持久化在 assets 尾部槽位：开机后重新应用，否则重启即丢 */
+    display->ApplyChatStyle();
 
     /* 待机页（时钟/日期/天气/指数）：空闲时显示 */
     StandbyService::GetInstance().Initialize(display);

@@ -57,10 +57,18 @@ bool LvglDisplay::SetTextFont(std::shared_ptr<LvglFont> text_font) {
         return false;
     }
 
-    // LVGL styles keep raw lv_font_t pointers. Keep the previous font owners alive until the
-    // current theme has rebound every style to the new font.
+    // LVGL styles keep raw lv_font_t pointers. Existing widgets (chat bubbles, avatars) are not
+    // all rebound by SetTheme(), so the previous owners must stay alive for the whole process;
+    // freeing them here is a use-after-free on the next redraw.
     auto previous_light_font = light_theme != nullptr ? light_theme->text_font() : nullptr;
     auto previous_dark_font = dark_theme != nullptr ? dark_theme->text_font() : nullptr;
+    const bool same_previous = previous_light_font == previous_dark_font;
+    if (previous_light_font != nullptr && previous_light_font != text_font) {
+        retired_text_fonts_.push_back(previous_light_font);
+    }
+    if (!same_previous && previous_dark_font != nullptr && previous_dark_font != text_font) {
+        retired_text_fonts_.push_back(previous_dark_font);
+    }
     if (light_theme != nullptr) {
         light_theme->set_text_font(text_font);
     }
@@ -70,8 +78,6 @@ bool LvglDisplay::SetTextFont(std::shared_ptr<LvglFont> text_font) {
     if (current_theme_ != nullptr) {
         SetTheme(current_theme_);
     }
-    previous_light_font.reset();
-    previous_dark_font.reset();
     return true;
 }
 

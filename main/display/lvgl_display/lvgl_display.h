@@ -52,6 +52,10 @@ protected:
     esp_timer_handle_t notification_timer_ = nullptr;
     int last_displayed_clock_min_ = -1;   // -1 forces update on first idle tick
     std::unique_ptr<DynamicGlyphCache> dynamic_glyph_cache_;
+    /* LVGL 样式保存的是裸 lv_font_t*。换字体后，旧控件（聊天气泡等）仍指向旧
+     * LvglFont 内部结构，必须把旧 owner 留到进程结束，否则下一次重绘用已释放
+     * 内存里的函数指针（表现为 PC=0 InstrFetchProhibited）。 */
+    std::vector<std::shared_ptr<LvglFont>> retired_text_fonts_;
 
     friend class DisplayLockGuard;
     virtual bool Lock(int timeout_ms = 0) = 0;

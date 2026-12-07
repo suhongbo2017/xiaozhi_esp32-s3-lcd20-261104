@@ -103,10 +103,13 @@ void StandbyService::SetIdle(bool idle) {
 }
 
 void StandbyService::ReloadBackground() {
-    if (!g_page) {
+    if (!g_page || display_ == nullptr) {
         return;
     }
 #ifdef HAVE_LVGL
+    /* 解码会释放旧的 RGB565 缓存，而 LVGL 可能正引用它当背景；
+     * 必须与 LVGL 任务串行，否则是 use-after-free。 */
+    DisplayLockGuard lock(display_);
     uint8_t* rgb = nullptr;
     size_t len = 0;
     uint32_t w = 0, h = 0;

@@ -18,6 +18,7 @@
 
 #include <cJSON.h>
 #include <esp_http_server.h>
+#include <led_strip.h>
 #include <driver/gpio.h>
 #include <esp_partition.h>
 #include <esp_system.h>
@@ -386,6 +387,49 @@ esp_err_t HandleQr(httpd_req_t* req) {
     return ESP_OK;
 }
 
+/* 诊断：在指定引脚上"发一帧全 0"（把 WS2812 熄掉），用于定位真正的 LED 数据脚。
+ * POST /api/led/clear?pin=48
+ * 安全性：只创建临时 RMT 设备发一帧，然后删除；不动任何其它外设。
+ */
+esp_err_t HandleLedClear(httpd_req_t* req) {
+    char query[64] = {0};
+    int pin = 48;
+    if (httpd_req_get_url_query_len(req) > 0) {
+        httpd_req_get_url_query_str(req, query, sizeof(query));
+        char val[16] = {0};
+        if (httpd_query_key_value(query, "pin", val, sizeof(val)) == ESP_OK) {
+            pin = atoi(val);
+        }
+    }
+    led_strip_config_t cfg = {};
+    cfg.strip_gpio_num = static_cast<gpio_num_t>(pin);
+    cfg.max_leds = 1;
+    cfg.color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB;
+    cfg.led_model = LED_MODEL_WS2812;
+    led_strip_rmt_config_t rmt = {};
+    rmt.resolution_hz = 10 * 1000 * 1000;
+    led_strip_handle_t strip = nullptr;
+    esp_err_t err = led_strip_new_rmt_device(&cfg, &rmt, &strip);
+    esp_err_t clr = ESP_FAIL;
+    if (err == ESP_OK && strip != nullptr) {
+        clr = led_strip_clear(strip);   /* memset 0 + refresh（阻塞等发完） */
+        led_strip_del(strip);
+    }
+    /* 发完把脚释放（48 号之后再钉低，这里统一复位即可） */
+    gpio_reset_pin(static_cast<gpio_num_t>(pin));
+    ESP_LOGW(TAG, "led clear probe: GPIO%d new=%s clear=%s", pin, esp_err_to_name(err),
+             esp_err_to_name(clr));
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", clr == ESP_OK);
+    cJSON_AddNumberToObject(root, "pin", pin);
+    char* out = cJSON_PrintUnformatted(root);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, out != nullptr ? out : "{}");
+    cJSON_free(out);
+    cJSON_Delete(root);
+    return ESP_OK;
+}
+
 esp_err_t HandleGpio(httpd_req_t* req) {
     auto& gpio = GpioControl::GetInstance();
     httpd_resp_set_type(req, "application/json");
@@ -678,6 +722,7 @@ bool AdminServer::Start() {
     httpd_uri_t uri_reboot = {.uri = "/api/reboot", .method = HTTP_POST, .handler = HandleReboot, .user_ctx = nullptr};
     httpd_uri_t uri_chat_test = {.uri = "/api/chat_test", .method = HTTP_POST, .handler = HandleChatTest, .user_ctx = nullptr};
     httpd_uri_t uri_mcp_tools = {.uri = "/api/mcp_tools", .method = HTTP_GET, .handler = HandleMcpTools, .user_ctx = nullptr};
+    httpd_uri_t uri_led_clear = {.uri = "/api/led/clear", .method = HTTP_POST, .handler = HandleLedClear, .user_ctx = nullptr};
     httpd_uri_t uri_log = {.uri = "/api/log", .method = HTTP_GET, .handler = HandleLog, .user_ctx = nullptr};
     httpd_uri_t uri_qr = {.uri = "/api/qr", .method = HTTP_POST, .handler = HandleQr, .user_ctx = nullptr};
     httpd_uri_t uri_gpio_get = {.uri = "/api/gpio", .method = HTTP_GET, .handler = HandleGpio, .user_ctx = nullptr};
@@ -699,6 +744,7 @@ bool AdminServer::Start() {
     reg(&uri_reboot);
     reg(&uri_chat_test);
     reg(&uri_mcp_tools);
+    reg(&uri_led_clear);
     reg(&uri_log);
     reg(&uri_qr);
     reg(&uri_gpio_get);

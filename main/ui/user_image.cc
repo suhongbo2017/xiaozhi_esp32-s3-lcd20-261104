@@ -68,13 +68,24 @@ bool JpegSize(const uint8_t* d, size_t n, uint32_t* w, uint32_t* h) {
     return false;
 }
 
+struct SplashHideCtx {
+    Display* display;
+    lv_obj_t* obj;
+};
+
+/* esp_timer 回调运行在 esp_timer 任务：必须拿 LVGL 锁，
+ * 否则与 LVGL 任务并发删对象会把全局事件链表 event_head 踩坏
+ * （表现为下一次 lv_obj_del 在 lv_event_mark_deleted 里 LoadProhibited）。 */
 void HideSplashCb(void* arg) {
-    auto* obj = static_cast<lv_obj_t**>(arg);
-    if (obj != nullptr && *obj != nullptr) {
-        lv_obj_delete(*obj);
-        *obj = nullptr;
+    auto* ctx = static_cast<SplashHideCtx*>(arg);
+    if (ctx == nullptr) {
+        return;
     }
-    heap_caps_free(arg);
+    if (ctx->display != nullptr && ctx->obj != nullptr) {
+        DisplayLockGuard lock(ctx->display);
+        lv_obj_delete(ctx->obj);
+    }
+    heap_caps_free(ctx);
 }
 }  // namespace
 
@@ -362,19 +373,22 @@ void UserImage::ShowBootSplash(Display* display, int seconds) {
     lv_obj_center(img);
     lv_obj_move_foreground(img);
 
-    auto* holder = static_cast<lv_obj_t**>(heap_caps_malloc(sizeof(lv_obj_t*), MALLOC_CAP_8BIT));
-    if (holder == nullptr) {
+    auto* ctx = static_cast<SplashHideCtx*>(heap_caps_malloc(sizeof(SplashHideCtx), MALLOC_CAP_8BIT));
+    if (ctx == nullptr) {
         lv_obj_delete(img);
         return;
     }
-    *holder = img;
+    ctx->display = display;
+    ctx->obj = img;
     esp_timer_handle_t timer = nullptr;
     esp_timer_create_args_t args = {};
     args.callback = HideSplashCb;
-    args.arg = holder;
+    args.arg = ctx;
     args.name = "splash_hide";
     if (esp_timer_create(&args, &timer) == ESP_OK) {
         esp_timer_start_once(timer, static_cast<uint64_t>(seconds > 0 ? seconds : 2) * 1000000ULL);
+    } else {
+        heap_caps_free(ctx);
     }
     ESP_LOGI(TAG, "boot splash shown for %d s (%ux%u)", seconds, (unsigned)w, (unsigned)h);
 #else
