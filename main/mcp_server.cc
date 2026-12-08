@@ -18,6 +18,7 @@
 
 #include <led_strip.h>
 #include <driver/gpio.h>
+#include <soc/soc_caps.h>
 #include "settings.h"
 #include "lvgl_theme.h"
 #include "lvgl_display.h"
@@ -173,7 +174,12 @@ void McpServer::AddCommonTools() {
                 static int scan_step = 0;
                 static led_strip_handle_t scan_strip = nullptr;
                 static const gpio_num_t candidates[] = {
-                    GPIO_NUM_48, GPIO_NUM_38, GPIO_NUM_47, GPIO_NUM_21,
+#if SOC_GPIO_PIN_COUNT > 48
+                    GPIO_NUM_48, GPIO_NUM_38, GPIO_NUM_47,
+#endif
+#if SOC_GPIO_PIN_COUNT > 21
+                    GPIO_NUM_21,
+#endif
                     GPIO_NUM_14,  GPIO_NUM_13, GPIO_NUM_12, GPIO_NUM_11,
                 };
                 static constexpr int kCount = sizeof(candidates) / sizeof(candidates[0]);
@@ -218,7 +224,7 @@ void McpServer::AddCommonTools() {
                 scan_step = 0;
                 esp_timer_stop(scan_timer);
                 esp_timer_start_periodic(scan_timer, 3 * 1000 * 1000);
-                ESP_LOGW(TAG, "LED pin scan started (8 candidates, 3s each)");
+                ESP_LOGW(TAG, "LED pin scan started (%d candidates, 3s each)", kCount);
                 return true;
             });
 

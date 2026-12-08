@@ -10,7 +10,7 @@
 | 同上 | 构造函数里新增 `ClearOnboardWs2812Once()`：开机给灯发**一帧全 0** 把它熄掉，然后 `led_strip_del` 释放引脚 —— WS2812 会一直保持最后收到的颜色，不主动清就会一直亮着 |
 | 同上 | 诊断流程里的「LED 自检」（红→绿→蓝）整段删除 |
 | `web/admin_server.cc` | 删除 `/api/led/test`、`/api/led/diag`；`/api/status` 去掉 `led_mode`/`led_color`，改为 `"led_supported": false`；`POST /api/settings` 不再处理 LED |
-| `web/ui/index.html` | 「控制」页删掉「状态灯」卡片，Tab 副标题改为「我的开关」 |
+| `web/ui/admin_index.html` | 「控制」页删掉「状态灯」卡片，Tab 副标题改为「我的开关」 |
 | `web/ui/app.js` | 删除 LED 绑定与自检函数 |
 | MCP 工具 | `self.led.*` 因为 `NoLed::SupportsColor() == false` **自动不再注册**（实测工具总数 25，无 led 相关） |
 

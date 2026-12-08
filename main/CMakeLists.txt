@@ -1094,7 +1094,7 @@ if(CONFIG_BOARD_TYPE_ESP32S3_LCD_BOARD)
 endif()
 # 管理网页（HTML/CSS/JS 单独存放，便于维护；运行时直接从 flash 发送）
 set(WEB_UI_FILES
-    "web/ui/index.html"
+    "web/ui/admin_index.html"
     "web/ui/style.css"
     "web/ui/app.js"
 )

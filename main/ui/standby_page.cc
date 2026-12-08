@@ -64,6 +64,25 @@ const lv_font_t* TextFont(Display* display) {
     return nullptr;
 }
 
+/* Montserrat 大字号按板型裁剪：未启用的字体在 LVGL 中没有对应符号。 */
+const lv_font_t* ClockFont(Display* display) {
+#if LV_FONT_MONTSERRAT_48
+    (void)display;
+    return &lv_font_montserrat_48;
+#else
+    return TextFont(display);
+#endif
+}
+
+const lv_font_t* PriceFont(Display* display) {
+#if LV_FONT_MONTSERRAT_24
+    (void)display;
+    return &lv_font_montserrat_24;
+#else
+    return TextFont(display);
+#endif
+}
+
 void SetFont(lv_obj_t* obj, const lv_font_t* font) {
     if (font != nullptr) {
         lv_obj_set_style_text_font(obj, font, 0);
@@ -106,7 +125,7 @@ void StandbyPage::CreateIfNeeded() {
     lv_obj_move_foreground(root_);
 
     /* 大时钟：Montserrat 48（纯数字，切换成本最低） */
-    clock_label_ = CreateLabel(root_, &lv_font_montserrat_48, 0xFFFFFF);
+    clock_label_ = CreateLabel(root_, ClockFont(display_), 0xFFFFFF);
     lv_obj_set_width(clock_label_, w);
     lv_obj_set_style_text_align(clock_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(clock_label_, 0, kClockY);
@@ -143,7 +162,7 @@ void StandbyPage::CreateIfNeeded() {
         lv_label_set_long_mode(stock_name_[i], LV_LABEL_LONG_CLIP);
         lv_label_set_text(stock_name_[i], "");
 
-        stock_price_[i] = CreateLabel(root_, &lv_font_montserrat_24, kFlat);
+        stock_price_[i] = CreateLabel(root_, PriceFont(display_), kFlat);
         lv_obj_set_pos(stock_price_[i], kPriceX, y - 3);
         lv_obj_set_width(stock_price_[i], kPriceW);
         lv_obj_set_style_text_align(stock_price_[i], LV_TEXT_ALIGN_RIGHT, 0);
