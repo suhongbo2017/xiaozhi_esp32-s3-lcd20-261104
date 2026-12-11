@@ -3,6 +3,7 @@
 #include "application.h"
 #include "audio_codec.h"
 #include <esp_log.h>
+#include <esp_idf_version.h>
 #include <material_symbols.h>
 #include <cJSON.h>
 
@@ -115,6 +116,21 @@ void Nt26Board::StartNetwork() {
                 break;
             case UartEthModem::UartEthModemEvent::RequestingPdpContext:
                 break;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+            /* uart-eth-modem 0.7.x 新增的事件 */
+            case UartEthModem::UartEthModemEvent::ModemReset:
+                ESP_LOGW(TAG, "Modem reset unexpectedly: %s", detail.c_str());
+                esp_timer_stop(network_ready_timer_);
+                ScheduleAsyncStop();
+                OnNetworkEvent(NetworkEvent::ModemErrorInitFailed, detail);
+                break;
+            case UartEthModem::UartEthModemEvent::RegistrationLost:
+                OnNetworkEvent(NetworkEvent::Disconnected);
+                break;
+            case UartEthModem::UartEthModemEvent::PlmnSearchFallback:
+                ESP_LOGW(TAG, "PLMN search fallback: %s", detail.c_str());
+                break;
+#endif
         }
     });
 
@@ -203,11 +219,21 @@ std::string Nt26Board::GetBoardJson() {
 Nt26CeregState Nt26Board::GetRegistrationState() {
     Nt26CeregState state;
     if (modem_) {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+        auto cell_info = modem_->QueryCellInfo();
+        if (cell_info) {
+            state.stat = cell_info->stat;
+            state.tac = cell_info->tac;
+            state.ci = cell_info->ci;
+            state.AcT = cell_info->act;
+        }
+#else
         auto cell_info = modem_->GetCellInfo();
         state.stat = cell_info.stat;
         state.tac = cell_info.tac;
         state.ci = cell_info.ci;
         state.AcT = cell_info.act;
+#endif
     }
     return state;
 }
