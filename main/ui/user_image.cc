@@ -312,7 +312,12 @@ bool UserImage::Decoded(Kind kind, uint8_t** rgb, size_t* rgb_len, uint32_t* wid
 
     uint8_t* out = nullptr;
     size_t out_len = 0, w = 0, h = 0, stride = 0;
+#ifdef CONFIG_IDF_TARGET_ESP32
+    /* 经典 ESP32 没有 JPEG 解码器（jpeg_to_image.c 不参与构建）：存图可用，上屏不支持 */
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+#else
     esp_err_t err = jpeg_to_image(jpeg, len, &out, &out_len, &w, &h, &stride);
+#endif
     heap_caps_free(jpeg);
     if (err != ESP_OK || out == nullptr) {
         ESP_LOGW(TAG, "jpeg decode failed: %s", esp_err_to_name(err));

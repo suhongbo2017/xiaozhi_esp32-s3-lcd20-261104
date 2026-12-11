@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "http_compat.h"
 #include "system_info.h"
 #include "settings.h"
 #include "assets/lang_config.h"
@@ -94,13 +95,13 @@ esp_err_t Ota::CheckVersion() {
     std::string method = data.length() > 0 ? "POST" : "GET";
     http->SetContent(std::move(data));
 
-    if (!http->Open(method, url)) {
-        int last_error = http->GetLastError();
-        ESP_LOGE(TAG, "Failed to open HTTP connection, code=0x%x", last_error);
-        return last_error;
+    std::string error;
+    if (!http_compat::Open(http.get(), method, url, &error)) {
+        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", error.c_str());
+        return ESP_FAIL;
     }
 
-    auto status_code = http->GetStatusCode();
+    auto status_code = http_compat::StatusCode(http.get(), &error);
     if (status_code != 200) {
         ESP_LOGE(TAG, "Failed to check version, status code: %d", status_code);
         return status_code;
@@ -279,13 +280,15 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
 
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
-    if (!http->Open("GET", firmware_url)) {
-        ESP_LOGE(TAG, "Failed to open HTTP connection");
+    std::string error;
+    if (!http_compat::Open(http.get(), "GET", firmware_url, &error)) {
+        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", error.c_str());
         return false;
     }
 
-    if (http->GetStatusCode() != 200) {
-        ESP_LOGE(TAG, "Failed to get firmware, status code: %d", http->GetStatusCode());
+    const int status_code = http_compat::StatusCode(http.get(), &error);
+    if (status_code != 200) {
+        ESP_LOGE(TAG, "Failed to get firmware, status code: %d", status_code);
         return false;
     }
 
@@ -306,9 +309,10 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
     size_t total_read = 0, recent_read = 0;
     auto last_calc_time = esp_timer_get_time();
     while (true) {
-        int ret = http->Read(buffer + buffer_offset, PAGE_SIZE - buffer_offset);
+        int ret = http_compat::Read(http.get(), buffer + buffer_offset,
+                                    PAGE_SIZE - buffer_offset, &error);
         if (ret < 0) {
-            ESP_LOGE(TAG, "Failed to read HTTP data: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "Failed to read HTTP data: %s", error.c_str());
             heap_caps_free(buffer);
             return false;
         }
@@ -473,12 +477,13 @@ esp_err_t Ota::Activate() {
     std::string data = GetActivationPayload();
     http->SetContent(std::move(data));
 
-    if (!http->Open("POST", url)) {
-        ESP_LOGE(TAG, "Failed to open HTTP connection");
+    std::string error;
+    if (!http_compat::Open(http.get(), "POST", url, &error)) {
+        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", error.c_str());
         return ESP_FAIL;
     }
     
-    auto status_code = http->GetStatusCode();
+    auto status_code = http_compat::StatusCode(http.get(), &error);
     if (status_code == 202) {
         return ESP_ERR_TIMEOUT;
     }

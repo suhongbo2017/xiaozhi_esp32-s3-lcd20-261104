@@ -1,4 +1,5 @@
 #include "sscma_camera.h"
+#include "http_compat.h"
 #include "mcp_server.h"
 #include "lvgl_display.h"
 #include "lvgl_image.h"
@@ -710,28 +711,28 @@ std::string SscmaCamera::Explain(const std::string& question) {
     }
     http->SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
     http->SetHeader("Transfer-Encoding", "chunked");
-    if (!http->Open("POST", explain_url_)) {
+    if (!http_compat::Open(http.get(), "POST", explain_url_)) {
         ESP_LOGE(TAG, "Failed to connect to explain URL");
         return "{\"success\": false, \"message\": \"Failed to connect to explain URL\"}";
     }
     
     // 第一块：question字段
-    http->Write(question_field.c_str(), question_field.size());
+    http_compat::Write(http.get(), question_field.c_str(), question_field.size());
     
     // 第二块：文件字段头部
-    http->Write(file_header.c_str(), file_header.size());
+    http_compat::Write(http.get(), file_header.c_str(), file_header.size());
     
     // 第三块：JPEG数据
-    http->Write((const char*)jpeg_data_.buf, jpeg_data_.len);
+    http_compat::Write(http.get(), (const char*)jpeg_data_.buf, jpeg_data_.len);
 
     // 第四块：multipart尾部
-    http->Write(multipart_footer.c_str(), multipart_footer.size());
+    http_compat::Write(http.get(), multipart_footer.c_str(), multipart_footer.size());
     
     // 结束块
-    http->Write("", 0);
+    http_compat::Write(http.get(), "", 0);
 
-    if (http->GetStatusCode() != 200) {
-        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http->GetStatusCode());
+    if (http_compat::StatusCode(http.get()) != 200) {
+        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http_compat::StatusCode(http.get()));
         return "{\"success\": false, \"message\": \"Failed to upload photo\"}";
     }
 

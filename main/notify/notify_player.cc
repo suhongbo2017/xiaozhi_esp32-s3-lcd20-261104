@@ -8,7 +8,7 @@
 #include <esp_log.h>
 
 #include "board.h"
-#include "http.h"
+#include "http_compat.h"
 #include "ogg_demuxer.h"
 
 namespace {
@@ -186,10 +186,14 @@ void NotifyPlayer::WorkerTask() {
         http->SetTimeout(http_timeout_ms_);
         http->SetHeader("Accept", "audio/ogg, application/ogg");
         http->SetHeader("Accept-Encoding", "identity");
-        const bool opened = http->Open("GET", audio_url);
-        if (opened) {
-            const int status = http->GetStatusCode();
-            if (status >= 200 && status < 300 && !IsCancelled(playback_id)) {
+        std::string error;
+        if (!http_compat::Open(http.get(), "GET", audio_url, &error)) {
+            ESP_LOGE(TAG, "Failed to open notification HTTP request: %s", error.c_str());
+        } else {
+            const int status = http_compat::StatusCode(http.get(), &error);
+            if (status < 0) {
+                ESP_LOGE(TAG, "Failed to get notification HTTP status: %s", error.c_str());
+            } else if (status >= 200 && status < 300 && !IsCancelled(playback_id)) {
                 auto demuxer = std::make_unique<OggDemuxer>();
                 uint32_t media_position_ms = 0;
                 bool packet_error = false;
@@ -230,9 +234,10 @@ void NotifyPlayer::WorkerTask() {
 
                 std::array<char, kHttpReadBufferSize> buffer;
                 while (!packet_error && !IsCancelled(playback_id)) {
-                    int size = http->Read(buffer.data(), buffer.size());
+                    const int size =
+                        http_compat::Read(http.get(), buffer.data(), buffer.size(), &error);
                     if (size < 0) {
-                        ESP_LOGE(TAG, "Notification HTTP read failed: %d", http->GetLastError());
+                        ESP_LOGE(TAG, "Notification HTTP read failed: %s", error.c_str());
                         break;
                     }
                     if (size == 0) {
@@ -252,8 +257,6 @@ void NotifyPlayer::WorkerTask() {
             } else {
                 ESP_LOGE(TAG, "Notification HTTP request returned status %d", status);
             }
-        } else {
-            ESP_LOGE(TAG, "Failed to open notification HTTP request: %d", http->GetLastError());
         }
         http->Close();
         http.reset();

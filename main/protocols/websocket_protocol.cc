@@ -1,4 +1,5 @@
 #include "websocket_protocol.h"
+#include "net_compat.h"
 #include "application.h"
 #include "board.h"
 #include "settings.h"
@@ -166,8 +167,9 @@ bool WebsocketProtocol::OpenAudioChannel() {
     });
 
     ESP_LOGI(TAG, "Connecting to websocket server: %s with version: %d", url.c_str(), version_);
-    if (!websocket_->Connect(url.c_str())) {
-        ESP_LOGE(TAG, "Failed to connect to websocket server, code=%d", websocket_->GetLastError());
+    std::string error;
+    if (!net_compat::WebSocketConnect(websocket_.get(), url.c_str(), &error)) {
+        ESP_LOGE(TAG, "Failed to connect to websocket server: %s", error.c_str());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED);
         return false;
     }

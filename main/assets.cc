@@ -1,4 +1,5 @@
 #include "assets.h"
+#include "http_compat.h"
 #include "application.h"
 #include "board.h"
 #include "display.h"
@@ -492,13 +493,15 @@ bool Assets::Download(std::string url,
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
 
-    if (!http->Open("GET", url)) {
-        ESP_LOGE(TAG, "Failed to open HTTP connection");
+    std::string error;
+    if (!http_compat::Open(http.get(), "GET", url, &error)) {
+        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", error.c_str());
         return false;
     }
 
-    if (http->GetStatusCode() != 200) {
-        ESP_LOGE(TAG, "Failed to get assets, status code: %d", http->GetStatusCode());
+    const int status_code = http_compat::StatusCode(http.get(), &error);
+    if (status_code != 200) {
+        ESP_LOGE(TAG, "Failed to get assets, status code: %d", status_code);
         return false;
     }
 
@@ -554,9 +557,9 @@ bool Assets::Download(std::string url,
     size_t header_collected = 0;
     bool success = false;
     while (true) {
-        int ret = http->Read(buffer.get(), SECTOR_SIZE);
+        int ret = http_compat::Read(http.get(), buffer.get(), SECTOR_SIZE, &error);
         if (ret < 0) {
-            ESP_LOGE(TAG, "Failed to read HTTP data: %s", esp_err_to_name(ret));
+            ESP_LOGE(TAG, "Failed to read HTTP data: %s", error.c_str());
             break;
         }
 

@@ -16,7 +16,7 @@
 ## 目录结构（新）
 
 ```
-main/web/ui/index.html    10.9KB   结构
+main/web/ui/admin_index.html    10.9KB   结构
 main/web/ui/style.css      8.6KB   样式
 main/web/ui/app.js        21.2KB   逻辑（自动保存 / 裁图 / 预览）
 main/web/admin_server.cc           只留 API 与路由（26KB HTML 常量已删除）
@@ -26,16 +26,19 @@ CMake 用 `EMBED_FILES` 打包（项目里原本就有 `EMBED_FILES ${LANG_SOUND
 运行时 `httpd_resp_send()` 直接从 flash 分块发送，**不占 RAM**。
 
 ```cmake
-set(WEB_UI_FILES "web/ui/index.html" "web/ui/style.css" "web/ui/app.js")
+set(WEB_UI_FILES "web/ui/admin_index.html" "web/ui/style.css" "web/ui/app.js")
 idf_component_register(SRCS ${SOURCES} EMBED_FILES ... ${WEB_UI_FILES} ...)
 ```
 
 ```cpp
-extern const uint8_t index_html_start[] asm("_binary_index_html_start");
+extern const uint8_t admin_index_html_start[] asm("_binary_admin_index_html_start");
 ...
-httpd_resp_send(req, (const char*)index_html_start, index_html_end - index_html_start - 1);
+httpd_resp_send(req, (const char*)admin_index_html_start, admin_index_html_end - admin_index_html_start - 1);
 ```
 （`EMBED_FILES` 会在末尾补 1 字节 NUL，发送时减掉）
+
+文件名不能再用 `index.html`：esp32c3 目标会引入 espfriends/servo_dog_ctrl，它同样 embed 了
+`index.html`，两个组件会生成同名的 `index.html.S`，ninja 报 `multiple rules generate index.html.S`。
 
 ## 自动保存
 
