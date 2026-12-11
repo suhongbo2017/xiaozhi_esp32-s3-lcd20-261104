@@ -2,12 +2,15 @@
 #include "audio_service.h"
 #include "system_info.h"
 #include "assets.h"
+#include "settings.h"
 
 #include <esp_log.h>
 #include <esp_mn_iface.h>
 #include <esp_mn_models.h>
 #include <esp_mn_speech_commands.h>
 #include <cJSON.h>
+
+#include <algorithm>
 
 #define TAG "CustomWakeWord"
 
@@ -85,6 +88,37 @@ void CustomWakeWord::ParseWakenetModelConfig() {
 bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     codec_ = codec;
     commands_.clear();
+    registration_state_ = RegistrationState::kNotInitialized;
+    registration_error_ = ESP_OK;
+    registered_command_.clear();
+
+    /* NVS wins; empty entries fall back to the build-time defaults. */
+    Settings wake_settings("wake", false);
+    std::string wake_pinyin = wake_settings.GetString("pinyin");
+    std::string wake_display = wake_settings.GetString("display");
+    const bool pinyin_from_nvs = !wake_pinyin.empty();
+    const bool display_from_nvs = !wake_display.empty();
+#ifdef CONFIG_CUSTOM_WAKE_WORD
+    if (wake_pinyin.empty()) {
+        wake_pinyin = CONFIG_CUSTOM_WAKE_WORD;
+    }
+    if (wake_display.empty()) {
+        wake_display = CONFIG_CUSTOM_WAKE_WORD_DISPLAY;
+    }
+#endif
+    if (wake_pinyin.empty()) {
+        ESP_LOGE(TAG, "No wake word: wake/pinyin is empty and no Kconfig default");
+        registration_state_ = RegistrationState::kFailed;
+        registration_error_ = ESP_ERR_INVALID_ARG;
+        return false;
+    }
+    ESP_LOGI(TAG, "Wake word '%s' (%s) from %s; display from %s",
+             wake_pinyin.c_str(), wake_display.c_str(),
+             pinyin_from_nvs ? "nvs" : "kconfig default",
+             display_from_nvs ? "nvs" : "kconfig default");
+
+    const int32_t nvs_threshold = wake_settings.GetInt("threshold", -1);
+    const bool threshold_from_nvs = nvs_threshold >= 1 && nvs_threshold <= 99;
 
     if (models_list == nullptr) {
         language_ = "cn";
@@ -92,12 +126,22 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         owns_models_ = models_ != nullptr;
 #ifdef CONFIG_CUSTOM_WAKE_WORD
         threshold_ = CONFIG_CUSTOM_WAKE_WORD_THRESHOLD / 100.0f;
-        commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
 #endif
     } else {
         models_ = models_list;
         ParseWakenetModelConfig();
     }
+    if (threshold_from_nvs) {
+        threshold_ = nvs_threshold / 100.0f;
+    }
+    ESP_LOGI(TAG, "Wake word threshold %.2f from %s", threshold_,
+             threshold_from_nvs ? "nvs" : "build default");
+
+    /* Replace the asset/Kconfig-provided wake command with the persisted one. */
+    commands_.erase(std::remove_if(commands_.begin(), commands_.end(),
+                                   [](const Command& command) { return command.action == "wake"; }),
+                    commands_.end());
+    commands_.push_back({wake_pinyin, wake_display, "wake"});
 
     if (models_ == nullptr || models_->num == -1) {
         ESP_LOGE(TAG, "Failed to initialize wakenet model");
@@ -120,18 +164,79 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
-    esp_mn_commands_clear();
-    for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+
+    /* Multinet commands can only be added after create(); esp_mn_commands_add
+     * rejects calls while the command list/model handle is uninitialized. */
+    esp_err_t clear_error = esp_mn_commands_clear();
+    if (clear_error != ESP_OK) {
+        ESP_LOGE(TAG, "Multinet command list unavailable: %s", esp_err_to_name(clear_error));
+        registration_state_ = RegistrationState::kFailed;
+        registration_error_ = clear_error;
+    } else {
+        esp_err_t first_error = ESP_OK;
+        bool added = true;
+        for (size_t i = 0; i < commands_.size(); i++) {
+            esp_err_t err = esp_mn_commands_add(static_cast<int>(i + 1), commands_[i].command.c_str());
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to add wake word '%s' (%s): 0x%x (%s)",
+                         commands_[i].command.c_str(), commands_[i].text.c_str(),
+                         static_cast<unsigned>(err), esp_err_to_name(err));
+                added = false;
+                if (first_error == ESP_OK) {
+                    first_error = err;
+                }
+            }
+        }
+        if (added) {
+            esp_mn_error_t* errors = esp_mn_commands_update();
+            if (errors != nullptr && errors->num > 0) {
+                for (int i = 0; i < errors->num; i++) {
+                    const char* rejected = (errors->phrases != nullptr &&
+                                            errors->phrases[i] != nullptr &&
+                                            errors->phrases[i]->string != nullptr)
+                                               ? errors->phrases[i]->string
+                                               : "(null)";
+                    ESP_LOGE(TAG, "Multinet rejected wake word '%s'", rejected);
+                }
+                first_error = ESP_ERR_INVALID_ARG;
+                added = false;
+            }
+        }
+        if (added) {
+            registration_state_ = RegistrationState::kRegistered;
+            registered_command_ = wake_pinyin;
+            ESP_LOGI(TAG, "Wake word registered: '%s' (%s), threshold %.2f",
+                     wake_pinyin.c_str(), wake_display.c_str(), threshold_);
+        } else {
+            registration_state_ = RegistrationState::kFailed;
+            registration_error_ = first_error;
+            ESP_LOGE(TAG, "Wake word registration failed: error=0x%x (%s), word='%s'",
+                     static_cast<unsigned>(first_error), esp_err_to_name(first_error),
+                     wake_pinyin.c_str());
+        }
     }
-    esp_mn_commands_update();
-    
+
     multinet_->print_active_speech_commands(multinet_model_data_);
 #if CONFIG_SEND_WAKE_WORD_DATA
     if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
         ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
     }
 #endif
+    return true;
+}
+
+bool CustomWakeWord::SetThreshold(float threshold) {
+    if (multinet_ == nullptr || multinet_model_data_ == nullptr) {
+        return false;
+    }
+    if (threshold < 0.0f) {
+        threshold = 0.0f;
+    } else if (threshold > 0.9999f) {
+        threshold = 0.9999f;
+    }
+    threshold_ = threshold;
+    /* esp-sr returns the quantized threshold, not an error code. */
+    multinet_->set_det_threshold(multinet_model_data_, threshold_);
     return true;
 }
 

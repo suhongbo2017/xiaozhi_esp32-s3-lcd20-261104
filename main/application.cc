@@ -110,7 +110,13 @@ void Application::Initialize() {
     {
         Settings wake_settings("wake", false);
         wake_word_enabled_ = wake_settings.GetInt("enabled", 1) != 0;
-        wake_word_threshold_ = wake_settings.GetInt("threshold", 50) / 100.0f;
+        int32_t default_threshold_pct = 50;
+#if CONFIG_USE_CUSTOM_WAKE_WORD
+        /* MultiNet: the Kconfig value is also what the asset builder bakes into
+         * assets/index.json as the runtime default, so keep them identical. */
+        default_threshold_pct = CONFIG_CUSTOM_WAKE_WORD_THRESHOLD;
+#endif
+        wake_word_threshold_ = wake_settings.GetInt("threshold", default_threshold_pct) / 100.0f;
         ESP_LOGI(TAG, "wake word: enabled=%d threshold=%.2f", (int)wake_word_enabled_,
                  wake_word_threshold_);
     }

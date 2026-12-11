@@ -316,6 +316,20 @@ void AfeAudioEngine::UpdateAecState() {
 }
 
 bool AfeAudioEngine::SetWakeWordThreshold(float threshold) {
+    if (wake_detector_ == WakeDetector::kMultiNet) {
+        if (custom_wake_word_ == nullptr) {
+            return false;
+        }
+        if (threshold < 0.0f) {
+            threshold = 0.0f;
+        } else if (threshold > 0.9999f) {
+            threshold = 0.9999f;
+        }
+        pending_threshold_.store(threshold);
+        afe_control_dirty_.store(true);
+        xEventGroupSetBits(event_group_, kAfeActive);
+        return true;
+    }
     if (afe_iface_ == nullptr || wake_detector_ != WakeDetector::kWakeNet) {
         return false;
     }
@@ -333,9 +347,15 @@ bool AfeAudioEngine::SetWakeWordThreshold(float threshold) {
 
 void AfeAudioEngine::ApplyAfeControls() {
     const float th = pending_threshold_.exchange(-1.0f);
-    if (th > 0.0f && afe_iface_ != nullptr && afe_data_ != nullptr) {
-        afe_iface_->set_wakenet_threshold(afe_data_, 1, th);
-        ESP_LOGI(TAG, "wakenet threshold -> %.3f", th);
+    if (th > 0.0f) {
+        if (wake_detector_ == WakeDetector::kWakeNet && afe_iface_ != nullptr && afe_data_ != nullptr) {
+            afe_iface_->set_wakenet_threshold(afe_data_, 1, th);
+            ESP_LOGI(TAG, "wakenet threshold -> %.3f", th);
+        } else if (wake_detector_ == WakeDetector::kMultiNet && custom_wake_word_ != nullptr) {
+            if (custom_wake_word_->SetThreshold(th)) {
+                ESP_LOGI(TAG, "multinet threshold -> %.3f", th);
+            }
+        }
     }
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if (wake_detector_ == WakeDetector::kWakeNet) {

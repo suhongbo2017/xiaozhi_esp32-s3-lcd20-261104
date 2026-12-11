@@ -20,12 +20,36 @@
 #include "wake_word.h"
 #include "wake_word_audio_cache.h"
 
+/*
+ * Wake word persistence, namespace "wake" (shared with Application):
+ *   pinyin    string  MultiNet command word in pinyin, e.g. "xiao tu dou"
+ *   display   string  greeting text sent to the server, e.g. "小土豆"
+ *   threshold int     detection threshold in percent (1-99), e.g. 20
+ *   enabled   int     Application-level wake-word toggle (App owns it)
+ * An empty/missing pinyin or display falls back to CONFIG_CUSTOM_WAKE_WORD /
+ * CONFIG_CUSTOM_WAKE_WORD_DISPLAY; a missing threshold falls back to the
+ * value baked into assets/index.json (generated from Kconfig), or to
+ * CONFIG_CUSTOM_WAKE_WORD_THRESHOLD when no asset model is used.
+ */
+
 class CustomWakeWord : public WakeWord {
 public:
+    enum class RegistrationState {
+        kNotInitialized = 0,
+        kRegistered,
+        kFailed,
+    };
+
     CustomWakeWord();
     ~CustomWakeWord();
 
     bool Initialize(AudioCodec* codec, srmodel_list_t* models_list);
+    /* Runtime threshold update; must run in the task that owns Multinet
+     * detect() (the AFE processing task), not directly from HTTP handlers. */
+    bool SetThreshold(float threshold);
+    RegistrationState GetRegistrationState() const { return registration_state_; }
+    esp_err_t GetRegistrationError() const { return registration_error_; }
+    const std::string& GetRegisteredCommand() const { return registered_command_; }
     void Feed(const std::vector<int16_t>& data);
     void FeedMono(const int16_t* data, size_t samples);
     void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback);
@@ -53,6 +77,9 @@ private:
     int duration_ = 3000;
     float threshold_ = 0.2;
     std::deque<Command> commands_;
+    RegistrationState registration_state_ = RegistrationState::kNotInitialized;
+    esp_err_t registration_error_ = ESP_OK;
+    std::string registered_command_;
  
     std::function<void(const std::string& wake_word)> wake_word_detected_callback_;
     AudioCodec* codec_ = nullptr;
