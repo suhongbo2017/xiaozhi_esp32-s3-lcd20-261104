@@ -2,7 +2,7 @@
 
 #include "audio_service.h"
 #include "board.h"
-#include "http.h"
+#include "http_compat.h"
 #include "protocol.h"
 
 #include "minimp3/minimp3.h"
@@ -79,8 +79,9 @@ void Mp3StreamPlayer::Task() {
     http->SetHeader("Accept", "audio/mpeg, audio/mp3, */*");
     http->SetHeader("Accept-Encoding", "identity");
     http->SetHeader("User-Agent", "ESP32-Music-Player/1.0");
-    if (!http->Open("GET", url_)) {
-        ESP_LOGE(TAG, "open failed: %d", http->GetLastError());
+    std::string error;
+    if (!http_compat::Open(http.get(), "GET", url_, &error)) {
+        ESP_LOGE(TAG, "open failed: %s", error.c_str());
         if (finished_) finished_(false);
         return;
     }
@@ -96,9 +97,9 @@ void Mp3StreamPlayer::Task() {
 
     while (!cancel_) {
         uint8_t chunk[kReadChunk];
-        int n = http->Read((char*)chunk, sizeof(chunk));
+        int n = http_compat::Read(http.get(), (char*)chunk, sizeof(chunk), &error);
         if (n < 0) {
-            ESP_LOGW(TAG, "read error: %d", http->GetLastError());
+            ESP_LOGW(TAG, "read error: %s", error.c_str());
             ok = any_frame;   /* 已播过一部分就算正常结束（长连接断开） */
             break;
         }

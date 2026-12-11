@@ -1,4 +1,5 @@
 #include "asset_ota.h"
+#include "http_compat.h"
 
 #include "board.h"
 #include "settings.h"
@@ -128,8 +129,9 @@ bool StageFromUrl(const std::string& url) {
     }
     http->SetTimeout(60000);
     http->SetHeader("Accept", "application/octet-stream");
-    if (!http->Open("GET", url)) {
-        ESP_LOGE(TAG, "open failed: %d", http->GetLastError());
+    std::string error;
+    if (!http_compat::Open(http.get(), "GET", url, &error)) {
+        ESP_LOGE(TAG, "open failed: %s", error.c_str());
         return false;
     }
     const int len = http->GetBodyLength();
@@ -160,7 +162,7 @@ bool StageFromUrl(const std::string& url) {
     }
     while (written < static_cast<uint32_t>(len)) {
         int want = static_cast<int>(std::min(kChunk, static_cast<size_t>(len - written)));
-        int n = http->Read(reinterpret_cast<char*>(chunk), want);
+        int n = http_compat::Read(http.get(), reinterpret_cast<char*>(chunk), want);
         if (n <= 0) {
             break;
         }

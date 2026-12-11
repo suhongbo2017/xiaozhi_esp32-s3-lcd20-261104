@@ -18,6 +18,7 @@
 #include "board.h"
 #include "display.h"
 #include "esp_video.h"
+#include "http_compat.h"
 #include "esp_jpeg_common.h"
 #include "jpg/image_to_jpeg.h"
 #include "jpg/jpeg_to_image.h"
@@ -987,7 +988,7 @@ std::string EspVideo::Explain(const std::string& question) {
     }
     http->SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
     http->SetHeader("Transfer-Encoding", "chunked");
-    if (!http->Open("POST", explain_url_)) {
+    if (!http_compat::Open(http.get(), "POST", explain_url_)) {
         ESP_LOGE(TAG, "Failed to connect to explain URL");
         // Clear the queue
         encoder_thread_.join();
@@ -1010,7 +1011,7 @@ std::string EspVideo::Explain(const std::string& question) {
         question_field += "Content-Disposition: form-data; name=\"question\"\r\n";
         question_field += "\r\n";
         question_field += question + "\r\n";
-        http->Write(question_field.c_str(), question_field.size());
+        http_compat::Write(http.get(), question_field.c_str(), question_field.size());
     }
     {
         // 第二块：文件字段头部
@@ -1019,7 +1020,7 @@ std::string EspVideo::Explain(const std::string& question) {
         file_header += "Content-Disposition: form-data; name=\"file\"; filename=\"camera.jpg\"\r\n";
         file_header += "Content-Type: image/jpeg\r\n";
         file_header += "\r\n";
-        http->Write(file_header.c_str(), file_header.size());
+        http_compat::Write(http.get(), file_header.c_str(), file_header.size());
     }
 
     // 第三块：JPEG数据
@@ -1035,7 +1036,7 @@ std::string EspVideo::Explain(const std::string& question) {
             saw_terminator = true;
             break;  // The last chunk
         }
-        http->Write((const char*)chunk.data, chunk.len);
+        http_compat::Write(http.get(), (const char*)chunk.data, chunk.len);
         total_sent += chunk.len;
         heap_caps_free(chunk.data);
     }
@@ -1053,13 +1054,13 @@ std::string EspVideo::Explain(const std::string& question) {
         // 第四块：multipart尾部
         std::string multipart_footer;
         multipart_footer += "\r\n--" + boundary + "--\r\n";
-        http->Write(multipart_footer.c_str(), multipart_footer.size());
+        http_compat::Write(http.get(), multipart_footer.c_str(), multipart_footer.size());
     }
     // 结束块
-    http->Write("", 0);
+    http_compat::Write(http.get(), "", 0);
 
-    if (http->GetStatusCode() != 200) {
-        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http->GetStatusCode());
+    if (http_compat::StatusCode(http.get()) != 200) {
+        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http_compat::StatusCode(http.get()));
         throw std::runtime_error("Failed to upload photo");
     }
 

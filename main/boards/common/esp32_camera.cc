@@ -7,6 +7,7 @@
 #include <img_converters.h>
 
 #include "esp32_camera.h"
+#include "http_compat.h"
 #include "board.h"
 #include "display.h"
 #include "lvgl_display.h"
@@ -261,7 +262,7 @@ std::string Esp32Camera::Explain(const std::string &question) {
     }
     http->SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
     http->SetHeader("Transfer-Encoding", "chunked");
-    if (!http->Open("POST", explain_url_)) {
+    if (!http_compat::Open(http.get(), "POST", explain_url_)) {
         ESP_LOGE(TAG, "Failed to connect to explain URL");
         encoder_thread_.join();
         JpegChunk chunk;
@@ -282,7 +283,7 @@ std::string Esp32Camera::Explain(const std::string &question) {
         question_field += "Content-Disposition: form-data; name=\"question\"\r\n";
         question_field += "\r\n";
         question_field += question + "\r\n";
-        http->Write(question_field.c_str(), question_field.size());
+        http_compat::Write(http.get(), question_field.c_str(), question_field.size());
     }
     {
         std::string file_header;
@@ -290,7 +291,7 @@ std::string Esp32Camera::Explain(const std::string &question) {
         file_header += "Content-Disposition: form-data; name=\"file\"; filename=\"camera.jpg\"\r\n";
         file_header += "Content-Type: image/jpeg\r\n";
         file_header += "\r\n";
-        http->Write(file_header.c_str(), file_header.size());
+        http_compat::Write(http.get(), file_header.c_str(), file_header.size());
     }
 
     size_t total_sent = 0;
@@ -305,7 +306,7 @@ std::string Esp32Camera::Explain(const std::string &question) {
             saw_terminator = true;
             break;
         }
-        http->Write((const char *)chunk.data, chunk.len);
+        http_compat::Write(http.get(), (const char *)chunk.data, chunk.len);
         total_sent += chunk.len;
         heap_caps_free(chunk.data);
     }
@@ -320,12 +321,12 @@ std::string Esp32Camera::Explain(const std::string &question) {
     {
         std::string multipart_footer;
         multipart_footer += "\r\n--" + boundary + "--\r\n";
-        http->Write(multipart_footer.c_str(), multipart_footer.size());
+        http_compat::Write(http.get(), multipart_footer.c_str(), multipart_footer.size());
     }
-    http->Write("", 0);
+    http_compat::Write(http.get(), "", 0);
 
-    if (http->GetStatusCode() != 200) {
-        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http->GetStatusCode());
+    if (http_compat::StatusCode(http.get()) != 200) {
+        ESP_LOGE(TAG, "Failed to upload photo, status code: %d", http_compat::StatusCode(http.get()));
         throw std::runtime_error("Failed to upload photo");
     }
 

@@ -1,4 +1,5 @@
 #include "mqtt_protocol.h"
+#include "net_compat.h"
 #include "application.h"
 #include "board.h"
 #include "settings.h"
@@ -155,8 +156,10 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     } else {
         broker_address = endpoint;
     }
-    if (!mqtt_->Connect(broker_address, broker_port, client_id, username, password)) {
-        ESP_LOGE(TAG, "Failed to connect to endpoint, code=%d", mqtt_->GetLastError());
+    std::string error;
+    if (!net_compat::MqttConnect(mqtt_.get(), broker_address, broker_port, client_id, username,
+                                 password, &error)) {
+        ESP_LOGE(TAG, "Failed to connect to endpoint: %s", error.c_str());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED);
         return false;
     }
@@ -333,8 +336,9 @@ bool MqttProtocol::OpenAudioChannel() {
         }
     });
 
-    if (!udp->Connect(udp_server_, udp_port_)) {
-        ESP_LOGE(TAG, "Failed to connect UDP audio channel");
+    std::string error;
+    if (!net_compat::UdpConnect(udp.get(), udp_server_, udp_port_, &error)) {
+        ESP_LOGE(TAG, "Failed to connect UDP audio channel: %s", error.c_str());
         return false;
     }
     {

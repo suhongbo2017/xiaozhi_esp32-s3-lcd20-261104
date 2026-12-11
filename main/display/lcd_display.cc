@@ -892,6 +892,9 @@ void LcdDisplay::ClearChatMessages() {
     ESP_LOGI(TAG, "Chat messages cleared");
 }
 #else
+/* 非微信消息样式界面没有气泡和聊天背景图，聊天样式设置不适用。 */
+void LcdDisplay::ApplyChatStyle() {}
+
 void LcdDisplay::SetupUI() {
     // Prevent duplicate calls - if already called, return early
     if (setup_ui_called_) {

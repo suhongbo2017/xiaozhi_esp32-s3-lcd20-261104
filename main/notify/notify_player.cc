@@ -6,10 +6,9 @@
 #include <memory>
 
 #include <esp_log.h>
-#include <esp_idf_version.h>
 
 #include "board.h"
-#include "http.h"
+#include "http_compat.h"
 #include "ogg_demuxer.h"
 
 namespace {
@@ -187,33 +186,14 @@ void NotifyPlayer::WorkerTask() {
         http->SetTimeout(http_timeout_ms_);
         http->SetHeader("Accept", "audio/ogg, application/ogg");
         http->SetHeader("Accept-Encoding", "identity");
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-        const auto open_result = http->Open("GET", audio_url);
-        const bool opened = open_result.has_value();
-        if (!opened) {
-            ESP_LOGE(TAG, "Failed to open notification HTTP request: %s",
-                     open_result.error().ToString().c_str());
-        }
-#else
-        const bool opened = http->Open("GET", audio_url);
-        if (!opened) {
-            ESP_LOGE(TAG, "Failed to open notification HTTP request: %d", http->GetLastError());
-        }
-#endif
-        if (opened) {
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-            const auto status_result = http->GetStatusCode();
-            const bool status_ok = status_result.has_value();
-            const int status = status_result.value_or(0);
-            if (!status_ok) {
-                ESP_LOGE(TAG, "Failed to get notification HTTP status: %s",
-                         status_result.error().ToString().c_str());
-            }
-#else
-            const bool status_ok = true;
-            const int status = http->GetStatusCode();
-#endif
-            if (status_ok && status >= 200 && status < 300 && !IsCancelled(playback_id)) {
+        std::string error;
+        if (!http_compat::Open(http.get(), "GET", audio_url, &error)) {
+            ESP_LOGE(TAG, "Failed to open notification HTTP request: %s", error.c_str());
+        } else {
+            const int status = http_compat::StatusCode(http.get(), &error);
+            if (status < 0) {
+                ESP_LOGE(TAG, "Failed to get notification HTTP status: %s", error.c_str());
+            } else if (status >= 200 && status < 300 && !IsCancelled(playback_id)) {
                 auto demuxer = std::make_unique<OggDemuxer>();
                 uint32_t media_position_ms = 0;
                 bool packet_error = false;
@@ -254,21 +234,12 @@ void NotifyPlayer::WorkerTask() {
 
                 std::array<char, kHttpReadBufferSize> buffer;
                 while (!packet_error && !IsCancelled(playback_id)) {
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-                    const auto read_result = http->Read(buffer.data(), buffer.size());
-                    if (!read_result.has_value()) {
-                        ESP_LOGE(TAG, "Notification HTTP read failed: %s",
-                                 read_result.error().ToString().c_str());
-                        break;
-                    }
-                    const int size = *read_result;
-#else
-                    int size = http->Read(buffer.data(), buffer.size());
+                    const int size =
+                        http_compat::Read(http.get(), buffer.data(), buffer.size(), &error);
                     if (size < 0) {
-                        ESP_LOGE(TAG, "Notification HTTP read failed: %d", http->GetLastError());
+                        ESP_LOGE(TAG, "Notification HTTP read failed: %s", error.c_str());
                         break;
                     }
-#endif
                     if (size == 0) {
                         success = demuxer->Finish();
                         if (!success) {
@@ -283,7 +254,7 @@ void NotifyPlayer::WorkerTask() {
                         packet_error = true;
                     }
                 }
-            } else if (status_ok) {
+            } else {
                 ESP_LOGE(TAG, "Notification HTTP request returned status %d", status);
             }
         }
