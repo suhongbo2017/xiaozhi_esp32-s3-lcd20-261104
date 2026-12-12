@@ -18,7 +18,7 @@ extern "C" {
 #endif /* HAVE_LVGL */
 
 /**
- * 待机页（240x320）：大时钟 + 日期 + 天气 + 指数/个股。
+ * 待机页（240x320）：大时钟 + 日期 + 天气 + 指数/个股 + 唤醒词/注册状态。
  *
  * 设计取舍（与 MusicPage 一致）：
  *  - 直接在**新建的 lv_screen** 上绘制，并挂到 display 的 screen 之上；
@@ -58,7 +58,12 @@ public:
     void SetClock(const char* hhmm, const char* date_line);
     void SetWeather(const Weather& weather);
     void SetStocks(const std::vector<StockItem>& stocks);
-    void SetHint(const char* hint);
+    /**
+     * 当前唤醒词 + 注册状态（页面底部）。
+     * display/pinyin 为空串表示未知；state: 0=未初始化 1=已注册 2=失败；
+     * error 仅在 state==2 时使用（已映射成短词，例如“参数无效”）。
+     */
+    void SetWakeInfo(const char* display, const char* pinyin, int state, const char* error);
 
     /** 背景图（RGB565，已解码）：传 nullptr 恢复渐变底色 */
     void SetBackground(const lv_image_dsc_t* dsc);
@@ -76,7 +81,8 @@ private:
     lv_obj_t* stock_name_[3] = {nullptr, nullptr, nullptr};
     lv_obj_t* stock_price_[3] = {nullptr, nullptr, nullptr};
     lv_obj_t* stock_pct_[3] = {nullptr, nullptr, nullptr};
-    lv_obj_t* hint_label_ = nullptr;
+    lv_obj_t* wake_label_ = nullptr;    /* 唤醒词中文名 */
+    lv_obj_t* reg_label_ = nullptr;     /* 注册状态（拼音够宽时附在行尾）/ 失败原因 */
 #endif
 };
 

@@ -16,7 +16,7 @@ bool StandbyPage::visible() const { return false; }
 void StandbyPage::SetClock(const char*, const char*) {}
 void StandbyPage::SetWeather(const Weather&) {}
 void StandbyPage::SetStocks(const std::vector<StockItem>&) {}
-void StandbyPage::SetHint(const char*) {}
+void StandbyPage::SetWakeInfo(const char*, const char*, int, const char*) {}
 void StandbyPage::SetBackground(const lv_image_dsc_t*) {}
 
 #else /* HAVE_LVGL */
@@ -31,14 +31,19 @@ namespace {
  * 顶部：大时钟（48px 数字）+ 日期
  * 中部：天气（温度 + 描述，整行居中）
  * 下部：最多 3 行指数/个股
- * 底部：提示文字
+ * 底部：唤醒词（中文名 + 拼音）+ 注册状态（失败为红色）
  */
 constexpr int kPad = 10;
 constexpr int kClockY = 14;
 constexpr int kDateY = 78;
 constexpr int kWeatherY = 118;
-constexpr int kStockY = 170;
-constexpr int kStockLineH = 32;
+constexpr int kStockY = 160;
+constexpr int kStockLineH = 30;
+
+/* 底部唤醒词信息区：文本字体 Noto Sans 20 的 line_height=31（common_20_4），
+ * 两行分别占 254..285 / 287..318，第三行股票最后到 251，互不重叠。 */
+constexpr int kWakeY = 254;
+constexpr int kRegY = 287;
 
 /* 三列：名称 | 价格(右对齐) | 涨跌幅(右对齐)，宽度加起来不超 240-2*kPad */
 constexpr int kNameW = 48;         /* “纳指/标普/上证” 2 字 = 40px */
@@ -76,6 +81,16 @@ lv_obj_t* CreateLabel(lv_obj_t* parent, const lv_font_t* font, uint32_t color) {
     SetFont(label, font);
     lv_label_set_text(label, "");
     return label;
+}
+
+/* 按真实字体度量判断一行文字是否能放下（拼音只在放得下时才附在状态行尾）。 */
+bool TextFits(const lv_font_t* font, const char* text, int max_width) {
+    if (font == nullptr || text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    lv_point_t size = {};
+    lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x <= max_width;
 }
 
 }  // namespace
@@ -156,11 +171,19 @@ void StandbyPage::CreateIfNeeded() {
         lv_label_set_text(stock_pct_[i], "");
     }
 
-    hint_label_ = CreateLabel(root_, TextFont(display_), kAccent);
-    lv_obj_set_width(hint_label_, w);
-    lv_obj_set_style_text_align(hint_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(hint_label_, 0, h - 30);
-    lv_label_set_text(hint_label_, "说“你好小智”开始对话");
+    wake_label_ = CreateLabel(root_, TextFont(display_), kAccent);
+    lv_obj_set_width(wake_label_, w);
+    lv_obj_set_style_text_align(wake_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(wake_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(wake_label_, 0, kWakeY);
+    lv_label_set_text(wake_label_, "");
+
+    reg_label_ = CreateLabel(root_, TextFont(display_), kDim);
+    lv_obj_set_width(reg_label_, w);
+    lv_obj_set_style_text_align(reg_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(reg_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(reg_label_, 0, kRegY);
+    lv_label_set_text(reg_label_, "");
 }
 
 void StandbyPage::Destroy() {
@@ -174,7 +197,8 @@ void StandbyPage::Destroy() {
     clock_label_ = nullptr;
     date_label_ = nullptr;
     weather_label_ = nullptr;
-    hint_label_ = nullptr;
+    wake_label_ = nullptr;
+    reg_label_ = nullptr;
     for (int i = 0; i < 3; i++) {
         stock_name_[i] = nullptr;
         stock_price_[i] = nullptr;
@@ -319,14 +343,53 @@ void StandbyPage::SetBackground(const lv_image_dsc_t* dsc) {
     lv_obj_move_background(bg_image_);
 }
 
-void StandbyPage::SetHint(const char* hint) {
-    if (display_ == nullptr || root_ == nullptr || hint == nullptr) {
+void StandbyPage::SetWakeInfo(const char* display, const char* pinyin, int state,
+                              const char* error) {
+    if (display_ == nullptr || root_ == nullptr) {
         return;
     }
     DisplayLockGuard lock(display_);
-    if (hint_label_ != nullptr) {
-        lv_label_set_text(hint_label_, hint);
+    if (wake_label_ != nullptr) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "唤醒词 %s",
+                 (display != nullptr && display[0] != '\0') ? display : "—");
+        lv_label_set_text(wake_label_, buf);
     }
+    if (reg_label_ == nullptr) {
+        return;
+    }
+
+    const lv_font_t* font = TextFont(display_);
+    const int max_width = display_->width() - 2 * kPad;
+    /* 页面可能在 assets 字体加载之前创建；这里把当前主题字体重新绑一次，
+     * 保证用户自定义唤醒词里的汉字用 common 字库渲染。 */
+    if (font != nullptr) {
+        lv_obj_set_style_text_font(wake_label_, font, 0);
+        lv_obj_set_style_text_font(reg_label_, font, 0);
+    }
+    uint32_t color = kDim;
+    std::string text;
+
+    if (state == 2) { /* kFailed：红色 + 失败原因短词，绝不只是一个色块 */
+        char buf[80];
+        snprintf(buf, sizeof(buf), "! 注册失败：%s",
+                 (error != nullptr && error[0] != '\0') ? error : "未知错误");
+        text = buf;
+        color = kUp;
+    } else {
+        const char* head = (state == 1) ? "已注册" : "未初始化";
+        text = head;
+        color = (state == 1) ? kDown : kDim;
+        /* 拼音是可选项：空间够才拼在状态行尾，否则只显示中文名/状态 */
+        if (pinyin != nullptr && pinyin[0] != '\0') {
+            std::string with_pinyin = std::string(head) + " · " + pinyin;
+            if (TextFits(font, with_pinyin.c_str(), max_width)) {
+                text = std::move(with_pinyin);
+            }
+        }
+    }
+    lv_label_set_text(reg_label_, text.c_str());
+    lv_obj_set_style_text_color(reg_label_, lv_color_hex(color), 0);
 }
 
 #endif /* HAVE_LVGL */

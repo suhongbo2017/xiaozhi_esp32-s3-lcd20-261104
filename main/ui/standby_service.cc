@@ -1,5 +1,6 @@
 #include "standby_service.h"
 
+#include "application.h"
 #include "standby_page.h"
 #include "qr_page.h"
 #include "user_image.h"
@@ -10,6 +11,7 @@
 #include "music/music_player.h"
 #include "settings.h"
 
+#include <esp_err.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -40,6 +42,36 @@ std::string FormatDate(const struct tm& t) {
     snprintf(buf, sizeof(buf), "%d月%d日 %s", t.tm_mon + 1, t.tm_mday, kWeekday[t.tm_wday % 7]);
     return buf;
 }
+
+/* 注册失败原因 -> 屏幕上的短词。屏幕只有 240px（16px 字体约 15 个汉字），
+ * 不能用 ESP_ERR_INVALID_ARG 这种长名字；未知错误回退 esp_err_to_name，
+ * 由标签的 LV_LABEL_LONG_DOT 负责省略。 */
+#ifdef CONFIG_USE_CUSTOM_WAKE_WORD
+const char* ShortWakeError(int error) {
+    switch (error) {
+        case ESP_ERR_NO_MEM:
+            return "内存不足";
+        case ESP_ERR_INVALID_ARG:
+            return "参数无效";
+        case ESP_ERR_INVALID_STATE:
+            return "状态异常";
+        case ESP_ERR_INVALID_SIZE:
+            return "长度错误";
+        case ESP_ERR_NOT_FOUND:
+            return "模型缺失";
+        case ESP_ERR_NOT_SUPPORTED:
+            return "不支持";
+        case ESP_ERR_TIMEOUT:
+            return "超时";
+        case ESP_FAIL:
+            return "内部错误";
+        case ESP_OK:
+            return "未知错误";
+        default:
+            return esp_err_to_name(static_cast<esp_err_t>(error));
+    }
+}
+#endif  /* CONFIG_USE_CUSTOM_WAKE_WORD */
 }  // namespace
 
 StandbyService& StandbyService::GetInstance() {
@@ -173,6 +205,55 @@ void StandbyService::TaskEntry(void* arg) {
     static_cast<StandbyService*>(arg)->Tick();
 }
 
+void StandbyService::RefreshWakeInfo(uint32_t now_s) {
+#ifdef CONFIG_USE_CUSTOM_WAKE_WORD
+    /* 注册只可能发生在音频服务初始化之后（本服务先于它启动），所以这里
+     * 每秒轮询一次，等注册结果出现/变化后自然补刷。 */
+    if (wake_poll_s_ != 0 && now_s - wake_poll_s_ < 1) {
+        return;
+    }
+    wake_poll_s_ = now_s;
+
+    const WakeWordRegistrationInfo info = Application::GetInstance().WakeWordRegistration();
+    if (!wake_config_loaded_ || info.command != wake_command_seen_) {
+        Settings wake_settings("wake", false);
+        wake_display_config_ = wake_settings.GetString("display");
+        wake_pinyin_config_ = wake_settings.GetString("pinyin");
+        if (wake_display_config_.empty()) {
+            wake_display_config_ = CONFIG_CUSTOM_WAKE_WORD_DISPLAY;
+        }
+        if (wake_pinyin_config_.empty()) {
+            wake_pinyin_config_ = CONFIG_CUSTOM_WAKE_WORD;
+        }
+        wake_command_seen_ = info.command;
+        wake_config_loaded_ = true;
+    }
+
+    std::string error;
+    if (info.state == 2) { /* kFailed */
+        error = ShortWakeError(info.error);
+    }
+
+    if (info.state == shown_wake_state_ && wake_display_config_ == shown_wake_display_ &&
+        wake_pinyin_config_ == shown_wake_pinyin_ && error == shown_wake_error_) {
+        return;
+    }
+
+    shown_wake_state_ = info.state;
+    shown_wake_display_ = wake_display_config_;
+    shown_wake_pinyin_ = wake_pinyin_config_;
+    shown_wake_error_ = error;
+    ESP_LOGI(TAG, "wake panel: state=%d word='%s' pinyin='%s' error='%s'", info.state,
+             shown_wake_display_.c_str(), shown_wake_pinyin_.c_str(), shown_wake_error_.c_str());
+    if (g_page) {
+        g_page->SetWakeInfo(shown_wake_display_.c_str(), shown_wake_pinyin_.c_str(),
+                            shown_wake_state_, shown_wake_error_.c_str());
+    }
+#else
+    (void)now_s;
+#endif
+}
+
 void StandbyService::Tick() {
     uint32_t last_clock_s = 0;
     char last_hhmm[16] = "";
@@ -208,6 +289,10 @@ void StandbyService::Tick() {
         }
 
         if (want) {
+            /* 唤醒词/注册状态：页面可能在音频服务注册之前就创建，这里每秒
+             * 对比一次，只有文本或状态变化时才写 LVGL。 */
+            RefreshWakeInfo(now_s);
+
             /* 时钟：每秒刷新（只在文本变化时写 LVGL 也无妨，开销很小） */
             if (now_s != last_clock_s) {
                 last_clock_s = now_s;
