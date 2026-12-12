@@ -2,7 +2,7 @@
 
 ## 用法
 
-三种方式把管理页地址显示成二维码（`http://<设备IP>:8080/`）：
+三种方式把管理页地址显示成二维码（`http://<设备IP>/`）：
 
 | 触发 | 说明 |
 |---|---|
@@ -51,7 +51,7 @@ lv_canvas_set_buffer(canvas, pixels, 200, 200, LV_COLOR_FORMAT_RGB565);
 
 ```
 POST /api/qr?seconds=120 -> {"ok":true}
-QrPage: QR page shown: http://192.168.102.26:8080/ (29 modules, 120 s)
+QrPage: QR page shown: http://192.168.102.26/ (29 modules, 120 s)
 /api/mcp_tools -> 26 个工具，含 self.screen.show_qrcode
 ```
 

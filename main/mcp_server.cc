@@ -4,6 +4,7 @@
  */
 
 #include "mcp_server.h"
+#include "http_compat.h"
 #include <esp_log.h>
 #include <esp_app_desc.h>
 #include <algorithm>
@@ -18,6 +19,7 @@
 
 #include <led_strip.h>
 #include <driver/gpio.h>
+#include <soc/soc_caps.h>
 #include "settings.h"
 #include "lvgl_theme.h"
 #include "lvgl_display.h"
@@ -173,8 +175,19 @@ void McpServer::AddCommonTools() {
                 static int scan_step = 0;
                 static led_strip_handle_t scan_strip = nullptr;
                 static const gpio_num_t candidates[] = {
-                    GPIO_NUM_48, GPIO_NUM_38, GPIO_NUM_47, GPIO_NUM_21,
-                    GPIO_NUM_14,  GPIO_NUM_13, GPIO_NUM_12, GPIO_NUM_11,
+#if SOC_GPIO_PIN_COUNT > 48
+                    GPIO_NUM_48,
+#endif
+#if SOC_GPIO_PIN_COUNT > 38
+                    GPIO_NUM_38,
+#endif
+#if SOC_GPIO_PIN_COUNT > 47
+                    GPIO_NUM_47,
+#endif
+#if SOC_GPIO_PIN_COUNT > 21
+                    GPIO_NUM_21,
+#endif
+                    GPIO_NUM_14, GPIO_NUM_13, GPIO_NUM_12, GPIO_NUM_11,
                 };
                 static constexpr int kCount = sizeof(candidates) / sizeof(candidates[0]);
 
@@ -218,7 +231,7 @@ void McpServer::AddCommonTools() {
                 scan_step = 0;
                 esp_timer_stop(scan_timer);
                 esp_timer_start_periodic(scan_timer, 3 * 1000 * 1000);
-                ESP_LOGW(TAG, "LED pin scan started (8 candidates, 3s each)");
+                ESP_LOGW(TAG, "LED pin scan started (%d candidates, 3s each)", kCount);
                 return true;
             });
 
@@ -365,7 +378,7 @@ void McpServer::AddUserOnlyTools() {
                 
                 auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
                 http->SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
-                if (!http->Open("POST", url)) {
+                if (!http_compat::Open(http.get(), "POST", url)) {
                     throw std::runtime_error("Failed to open URL: " + url);
                 }
                 {
@@ -375,22 +388,22 @@ void McpServer::AddUserOnlyTools() {
                     file_header += "Content-Disposition: form-data; name=\"file\"; filename=\"screenshot.jpg\"\r\n";
                     file_header += "Content-Type: image/jpeg\r\n";
                     file_header += "\r\n";
-                    http->Write(file_header.c_str(), file_header.size());
+                    http_compat::Write(http.get(), file_header.c_str(), file_header.size());
                 }
 
                 // JPEG数据
-                http->Write((const char*)jpeg_data.data(), jpeg_data.size());
+                http_compat::Write(http.get(), (const char*)jpeg_data.data(), jpeg_data.size());
 
                 {
                     // multipart尾部
                     std::string multipart_footer;
                     multipart_footer += "\r\n--" + boundary + "--\r\n";
-                    http->Write(multipart_footer.c_str(), multipart_footer.size());
+                    http_compat::Write(http.get(), multipart_footer.c_str(), multipart_footer.size());
                 }
-                http->Write("", 0);
+                http_compat::Write(http.get(), "", 0);
 
-                if (http->GetStatusCode() != 200) {
-                    throw std::runtime_error("Unexpected status code: " + std::to_string(http->GetStatusCode()));
+                if (http_compat::StatusCode(http.get()) != 200) {
+                    throw std::runtime_error("Unexpected status code: " + std::to_string(http_compat::StatusCode(http.get())));
                 }
                 std::string result = http->ReadAll();
                 http->Close();
@@ -406,10 +419,10 @@ void McpServer::AddUserOnlyTools() {
                 auto url = properties["url"].value<std::string>();
                 auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
 
-                if (!http->Open("GET", url)) {
+                if (!http_compat::Open(http.get(), "GET", url)) {
                     throw std::runtime_error("Failed to open URL: " + url);
                 }
-                int status_code = http->GetStatusCode();
+                int status_code = http_compat::StatusCode(http.get());
                 if (status_code != 200) {
                     throw std::runtime_error("Unexpected status code: " + std::to_string(status_code));
                 }
@@ -421,7 +434,7 @@ void McpServer::AddUserOnlyTools() {
                 }
                 size_t total_read = 0;
                 while (total_read < content_length) {
-                    int ret = http->Read(data + total_read, content_length - total_read);
+                    int ret = http_compat::Read(http.get(), data + total_read, content_length - total_read);
                     if (ret < 0) {
                         heap_caps_free(data);
                         throw std::runtime_error("Failed to download image: " + url);

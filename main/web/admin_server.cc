@@ -40,7 +40,7 @@ namespace {
 
 httpd_handle_t g_server = nullptr;
 
-/* 网页内容已拆到 main/web/ui/{index.html,style.css,app.js}，由 CMake EMBED_FILES 打包 */
+/* 网页内容已拆到 main/web/ui/{admin_index.html,style.css,app.js}，由 CMake EMBED_FILES 打包 */
 
 const char* LedModeToString(int mode) {
     switch (mode) {
@@ -544,8 +544,8 @@ esp_err_t HandleGpio(httpd_req_t* req) {
 }
 
 /* 内嵌的网页文件（CMake 里通过 EMBED_FILES 打包，运行时直接从 flash 发送） */
-extern const uint8_t index_html_start[] asm("_binary_index_html_start");
-extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
+extern const uint8_t admin_index_html_start[] asm("_binary_admin_index_html_start");
+extern const uint8_t admin_index_html_end[]   asm("_binary_admin_index_html_end");
 extern const uint8_t style_css_start[]  asm("_binary_style_css_start");
 extern const uint8_t style_css_end[]    asm("_binary_style_css_end");
 extern const uint8_t app_js_start[]     asm("_binary_app_js_start");
@@ -554,8 +554,8 @@ extern const uint8_t app_js_end[]       asm("_binary_app_js_end");
 esp_err_t HandleRoot(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, reinterpret_cast<const char*>(index_html_start),
-                            index_html_end - index_html_start - 1);
+    return httpd_resp_send(req, reinterpret_cast<const char*>(admin_index_html_start),
+                            admin_index_html_end - admin_index_html_start - 1);
 }
 
 esp_err_t HandleStyle(httpd_req_t* req) {
@@ -702,14 +702,16 @@ bool AdminServer::Start() {
         return true;
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.server_port = 8080;
-    config.ctrl_port = 32769;
+    config.server_port = 80;    /* 直接 http://<ip>/ 打开管理页；本仓库没有配网页 ConfigServer，80 未被占用 */
+    config.ctrl_port = 32769;   /* 不用默认 32768，避免与其它 httpd 实例冲突 */
     config.max_uri_handlers = 20;   /* 现在有 11 个 URI（GET/POST 分开算），默认 8 不够 */
     config.lru_purge_enable = true;
     config.stack_size = 8192;
 
-    if (httpd_start(&g_server, &config) != ESP_OK) {
-        ESP_LOGE(TAG, "failed to start admin server");
+    esp_err_t err = httpd_start(&g_server, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to start admin server on port %d/%d: %s (port in use?)", (int)config.server_port,
+                 (int)config.ctrl_port, esp_err_to_name(err));
         g_server = nullptr;
         return false;
     }
@@ -751,7 +753,7 @@ bool AdminServer::Start() {
     reg(&uri_gpio_post);
     reg(&uri_image_get);
     reg(&uri_image_post);
-    ESP_LOGI(TAG, "admin web: http://<device-ip>:8080/");
+    ESP_LOGI(TAG, "admin web: http://<device-ip>/ (port %d)", (int)config.server_port);
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "ml307_board.h"
+#include <esp_idf_version.h>
 
 #include "audio_codec.h"
 #include "display.h"
@@ -71,7 +72,17 @@ void Ml307Board::NetworkTask() {
     // Try to detect modem with retry limit
     int detect_retries = 0;
     while (detect_retries < MODEM_DETECT_MAX_RETRIES) {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+        auto detected = AtModem::Detect(tx_pin_, rx_pin_, dtr_pin_, 921600);
+        if (detected) {
+            modem_ = std::move(*detected);
+        } else {
+            modem_.reset();
+            ESP_LOGW(TAG, "Modem detect failed: %s", detected.error().ToString().c_str());
+        }
+#else
         modem_ = AtModem::Detect(tx_pin_, rx_pin_, dtr_pin_, 921600);
+#endif
         if (modem_ != nullptr) {
             break;
         }

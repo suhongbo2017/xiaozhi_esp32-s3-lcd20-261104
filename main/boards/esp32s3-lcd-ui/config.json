@@ -1,0 +1,17 @@
+{
+    "type": "esp32s3-lcd-ui",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "esp32s3-lcd-ui",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_ESP32S3_LCD_UI=y",
+                "CONFIG_LCD_ST7735_128X160=y",
+                "CONFIG_LCD_UI_COMPACT=y",
+                "CONFIG_LV_FONT_MONTSERRAT_24=y",
+                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y",
+                "CONFIG_SPIRAM_MODE_QUAD=y"
+            ]
+        }
+    ]
+}

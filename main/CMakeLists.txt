@@ -594,6 +594,12 @@ elseif(CONFIG_BOARD_TYPE_ESP32S3_LCD20)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+elseif(CONFIG_BOARD_TYPE_ESP32S3_LCD_UI)
+    # 1.77 寸 128x160：沿用 LCD 板的字体/表情尺寸，避免挤压布局
+    set(BOARD_DIR "esp32s3-lcd-ui")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_16_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
 elseif(CONFIG_BOARD_TYPE_LILYGO_T_CIRCLE_S3)
     set(BOARD_DIR "lilygo/t-circle-s3")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
@@ -1086,7 +1092,7 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
         sdmmc
     )
 endif()
-if(CONFIG_BOARD_TYPE_ESP32S3_LCD_BOARD)
+if(CONFIG_BOARD_TYPE_ESP32S3_LCD_BOARD OR CONFIG_BOARD_TYPE_ESP32S3_LCD_UI)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_driver_sdmmc
         sdmmc
@@ -1094,7 +1100,7 @@ if(CONFIG_BOARD_TYPE_ESP32S3_LCD_BOARD)
 endif()
 # 管理网页（HTML/CSS/JS 单独存放，便于维护；运行时直接从 flash 发送）
 set(WEB_UI_FILES
-    "web/ui/index.html"
+    "web/ui/admin_index.html"
     "web/ui/style.css"
     "web/ui/app.js"
 )

@@ -1,4 +1,5 @@
 #include "music_api_client.h"
+#include "http_compat.h"
 
 #include "board.h"
 #include "settings.h"
@@ -115,11 +116,12 @@ int MusicApiClient::HttpGet(const std::string& path_and_query, std::string* body
     http->SetHeader("Accept", "application/json");
 
     const std::string url = base_url_ + path_and_query;
-    if (!http->Open("GET", url)) {
-        ESP_LOGW(TAG, "open failed: %s (err=%d)", url.c_str(), http->GetLastError());
+    std::string error;
+    if (!http_compat::Open(http.get(), "GET", url, &error)) {
+        ESP_LOGW(TAG, "open failed: %s: %s", url.c_str(), error.c_str());
         return -1;
     }
-    const int status = http->GetStatusCode();
+    const int status = http_compat::StatusCode(http.get());
     if (status == 200 && body != nullptr) {
         *body = http->ReadAll();
     }

@@ -27,25 +27,34 @@ void StandbyPage::SetBackground(const lv_image_dsc_t*) {}
 
 namespace {
 
-/* ---------------- 版式（240x320） ----------------
- * 顶部：大时钟（48px 数字）+ 日期
- * 中部：天气（温度 + 描述，整行居中）
- * 下部：最多 3 行指数/个股
- * 底部：提示文字
+/* ---------------- 版式 ----------------
+ * 默认 240x320：48px 大时钟 + 日期 / 天气 / 3 行指数/个股 / 底部提示。
+ * CONFIG_LCD_UI_COMPACT（128x160）：24px 时钟、2 行指数、隐藏涨跌幅，
+ * 不缩放 240x320 版式，避免字体和列宽被拉伸变形。
  */
+#if CONFIG_LCD_UI_COMPACT
+constexpr bool kCompact = true;
+constexpr int kPad = 6;
+constexpr int kClockY = 2;
+constexpr int kDateY = 26;
+constexpr int kDividerY = 50;
+constexpr int kWeatherY = 54;
+constexpr int kStockY = 78;
+constexpr int kStockLineH = 26;
+constexpr int kStockRows = 2;
+constexpr int kHintBottom = 22;
+#else
+constexpr bool kCompact = false;
 constexpr int kPad = 10;
 constexpr int kClockY = 14;
 constexpr int kDateY = 78;
+constexpr int kDividerY = 110;
 constexpr int kWeatherY = 118;
 constexpr int kStockY = 170;
 constexpr int kStockLineH = 32;
-
-/* 三列：名称 | 价格(右对齐) | 涨跌幅(右对齐)，宽度加起来不超 240-2*kPad */
-constexpr int kNameW = 48;         /* “纳指/标普/上证” 2 字 = 40px */
-constexpr int kPriceX = kPad + kNameW + 2;
-constexpr int kPriceW = 96;
-constexpr int kPctX = kPriceX + kPriceW + 4;
-constexpr int kPctW = 240 - kPad - kPctX;
+constexpr int kStockRows = 3;
+constexpr int kHintBottom = 30;
+#endif
 
 constexpr uint32_t kBgTop = 0x0B1622;
 constexpr uint32_t kBgBottom = 0x04070C;
@@ -62,6 +71,37 @@ const lv_font_t* TextFont(Display* display) {
         return theme->text_font()->font();
     }
     return nullptr;
+}
+
+/* Montserrat 大字号按板型裁剪：未启用的字体在 LVGL 中没有对应符号。 */
+const lv_font_t* ClockFont(Display* display) {
+#if CONFIG_LCD_UI_COMPACT
+#if LV_FONT_MONTSERRAT_24
+    (void)display;
+    return &lv_font_montserrat_24;
+#else
+    return TextFont(display);
+#endif
+#else
+#if LV_FONT_MONTSERRAT_48
+    (void)display;
+    return &lv_font_montserrat_48;
+#else
+    return TextFont(display);
+#endif
+#endif
+}
+
+const lv_font_t* PriceFont(Display* display) {
+#if CONFIG_LCD_UI_COMPACT
+    /* 128px 宽放不下 24px 的多列行情，价格改用主题中文字体 */
+    return TextFont(display);
+#elif LV_FONT_MONTSERRAT_24
+    (void)display;
+    return &lv_font_montserrat_24;
+#else
+    return TextFont(display);
+#endif
 }
 
 void SetFont(lv_obj_t* obj, const lv_font_t* font) {
@@ -105,8 +145,15 @@ void StandbyPage::CreateIfNeeded() {
     lv_obj_clear_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_move_foreground(root_);
 
-    /* 大时钟：Montserrat 48（纯数字，切换成本最低） */
-    clock_label_ = CreateLabel(root_, &lv_font_montserrat_48, 0xFFFFFF);
+    /* 三列：名称 | 价格(右对齐) | 涨跌幅(右对齐)，宽度按实际屏宽计算 */
+    const int name_w = kCompact ? 30 : 48;   /* “纳指/标普/上证” 2 字 = 32px */
+    const int price_x = kPad + name_w + 2;
+    const int price_w = kCompact ? (w - kPad - price_x) : 96;
+    const int pct_x = price_x + price_w + 4;
+    const int pct_w = w - kPad - pct_x;
+
+    /* 大时钟：240x320 用 Montserrat 48，紧凑版用 24（纯数字） */
+    clock_label_ = CreateLabel(root_, ClockFont(display_), 0xFFFFFF);
     lv_obj_set_width(clock_label_, w);
     lv_obj_set_style_text_align(clock_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(clock_label_, 0, kClockY);
@@ -121,7 +168,7 @@ void StandbyPage::CreateIfNeeded() {
     lv_obj_t* divider = lv_obj_create(root_);
     lv_obj_remove_style_all(divider);
     lv_obj_set_size(divider, w - 2 * kPad, 1);
-    lv_obj_set_pos(divider, kPad, kWeatherY - 8);
+    lv_obj_set_pos(divider, kPad, kDividerY);
     lv_obj_set_style_bg_color(divider, lv_color_hex(kLine), 0);
     lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
 
@@ -133,34 +180,36 @@ void StandbyPage::CreateIfNeeded() {
     lv_label_set_long_mode(weather_label_, LV_LABEL_LONG_CLIP);
     lv_label_set_text(weather_label_, "天气加载中…");
 
-    /* 指数/个股：名称 + 价格/涨跌幅 */
-    for (int i = 0; i < 3; i++) {
+    /* 指数/个股：名称 + 价格/涨跌幅（紧凑版不画涨跌幅列） */
+    for (int i = 0; i < kStockRows; i++) {
         const int y = kStockY + i * kStockLineH;
 
         stock_name_[i] = CreateLabel(root_, TextFont(display_), 0xC8D4E0);
         lv_obj_set_pos(stock_name_[i], kPad, y);
-        lv_obj_set_width(stock_name_[i], kNameW);
+        lv_obj_set_width(stock_name_[i], name_w);
         lv_label_set_long_mode(stock_name_[i], LV_LABEL_LONG_CLIP);
         lv_label_set_text(stock_name_[i], "");
 
-        stock_price_[i] = CreateLabel(root_, &lv_font_montserrat_24, kFlat);
-        lv_obj_set_pos(stock_price_[i], kPriceX, y - 3);
-        lv_obj_set_width(stock_price_[i], kPriceW);
+        stock_price_[i] = CreateLabel(root_, PriceFont(display_), kFlat);
+        lv_obj_set_pos(stock_price_[i], price_x, kCompact ? y : y - 3);
+        lv_obj_set_width(stock_price_[i], price_w);
         lv_obj_set_style_text_align(stock_price_[i], LV_TEXT_ALIGN_RIGHT, 0);
         lv_label_set_text(stock_price_[i], "");
 
-        stock_pct_[i] = CreateLabel(root_, &lv_font_montserrat_14, kFlat);
-        lv_obj_set_pos(stock_pct_[i], kPctX, y + 4);
-        lv_obj_set_width(stock_pct_[i], kPctW);
-        lv_obj_set_style_text_align(stock_pct_[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_text(stock_pct_[i], "");
+        if (!kCompact) {
+            stock_pct_[i] = CreateLabel(root_, &lv_font_montserrat_14, kFlat);
+            lv_obj_set_pos(stock_pct_[i], pct_x, y + 4);
+            lv_obj_set_width(stock_pct_[i], pct_w);
+            lv_obj_set_style_text_align(stock_pct_[i], LV_TEXT_ALIGN_RIGHT, 0);
+            lv_label_set_text(stock_pct_[i], "");
+        }
     }
 
     hint_label_ = CreateLabel(root_, TextFont(display_), kAccent);
     lv_obj_set_width(hint_label_, w);
     lv_obj_set_style_text_align(hint_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(hint_label_, 0, h - 30);
-    lv_label_set_text(hint_label_, "说“你好小智”开始对话");
+    lv_obj_set_pos(hint_label_, 0, h - kHintBottom);
+    lv_label_set_text(hint_label_, kCompact ? "说“你好小智”" : "说“你好小智”开始对话");
 }
 
 void StandbyPage::Destroy() {
@@ -231,7 +280,8 @@ void StandbyPage::SetWeather(const Weather& weather) {
     }
     char buf[64];
     if (weather_label_ != nullptr) {
-        if (weather.humidity >= 0) {
+        /* 128px 宽放不下湿度，紧凑版只显示描述 + 温度 */
+        if (weather.humidity >= 0 && !kCompact) {
             snprintf(buf, sizeof(buf), "%s  %.0f°C  湿度%d%%", weather.text.c_str(), weather.temp,
                      weather.humidity);
         } else {

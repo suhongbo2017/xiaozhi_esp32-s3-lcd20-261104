@@ -176,7 +176,7 @@ void Application::Initialize() {
     /* 二维码：把管理页地址显示到屏幕（微信/相机扫一扫） */
     QrPageRegisterMcpTool();
 
-    /* 设备管理网页（8080）：主题/亮度/音量/灯/音乐服务地址
+    /* 设备管理网页（80）：主题/亮度/音量/灯/音乐服务地址
      * 注意：httpd_start 需要 lwIP 已初始化，必须等网络连上后再启动 */
     AdminServer::ApplyPersisted();
 
@@ -207,7 +207,7 @@ void Application::Initialize() {
                 msg += data;
                 display->ShowNotification(msg.c_str(), 30000);
                 xEventGroupSetBits(event_group_, MAIN_EVENT_NETWORK_CONNECTED);
-                AdminServer::Start();   /* 网络就绪后再起管理网页（8080） */
+                AdminServer::Start();   /* 网络就绪后再起管理网页（80） */
                 StandbyService::GetInstance().OnNetworkReady();
                 break;
             }
