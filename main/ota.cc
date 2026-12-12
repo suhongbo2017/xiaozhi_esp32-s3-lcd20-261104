@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "ota.h"
 #include "system_info.h"
 #include "settings.h"
@@ -236,6 +237,16 @@ esp_err_t Ota::CheckVersion() {
                 has_new_version_ = true;
             }
         }
+#if CONFIG_DISABLE_APP_OTA
+        // The OTA URL still carries activation, mqtt/websocket config and the
+        // version check, so only the upgrade decision is suppressed here.
+        if (cJSON_IsString(version)) {
+            ESP_LOGI(TAG,
+                     "OTA update disabled by CONFIG_DISABLE_APP_OTA, ignoring firmware version %s",
+                     firmware_version_.c_str());
+        }
+        has_new_version_ = false;
+#endif
     } else {
         ESP_LOGW(TAG, "No firmware section found!");
     }

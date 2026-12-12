@@ -6,6 +6,15 @@ config OTA_URL
     help
         The application will access this URL to check for new firmwares and server address.
 
+config DISABLE_APP_OTA
+    bool "Disable application firmware OTA updates"
+    default n
+    help
+        The OTA URL is still queried: it also delivers the websocket/mqtt
+        configuration, server time, and version check. When enabled, the
+        firmware section is still parsed and logged, but a reported new
+        version (including a force upgrade) never triggers a download.
+
 config MUSIC_DUCK_VOLUME_PERCENT
     int "Duck output volume while music plays (percent of current volume)"
     range 0 100
