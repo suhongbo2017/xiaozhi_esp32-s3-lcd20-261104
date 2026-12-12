@@ -81,17 +81,20 @@ void Application::SetWakeWordEnabled(bool enabled) {
     ESP_LOGI(TAG, "wake word %s", enabled ? "enabled" : "disabled");
 }
 
+float Application::ClampWakeWordThreshold(float threshold) const {
+    const WakeThresholdRange range = WakeThresholdRangeFor(WakeWordEngine());
+    return ClampWakeThreshold(threshold, range.min, range.max);
+}
+
 bool Application::SetWakeWordThreshold(float threshold) {
-    if (threshold < 0.4f) {
-        threshold = 0.4f;
-    }
-    if (threshold > 0.99f) {
-        threshold = 0.99f;
-    }
-    wake_word_threshold_ = threshold;
-    Settings("wake", true).SetInt("threshold", (int)(threshold * 100 + 0.5f));
-    bool ok = audio_service_.SetWakeWordThreshold(threshold);
-    ESP_LOGI(TAG, "wake word threshold -> %.2f (%s)", threshold, ok ? "applied" : "pending");
+    const WakeWordEngineKind engine = WakeWordEngine();
+    const WakeThresholdRange range = WakeThresholdRangeFor(engine);
+    const float applied = ClampWakeThreshold(threshold, range.min, range.max);
+    wake_word_threshold_ = applied;
+    Settings("wake", true).SetInt("threshold", (int)(applied * 100 + 0.5f));
+    bool ok = audio_service_.SetWakeWordThreshold(applied);
+    ESP_LOGI(TAG, "wake threshold requested %.2f applied %.2f (engine=%s, clamp=[%.2f,%.2f])",
+             threshold, applied, WakeWordEngineName(engine), range.min, range.max);
     return ok;
 }
 

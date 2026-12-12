@@ -100,9 +100,13 @@ function render(s) {
   $('duck').value = s.duck ?? 60;
   $('dv').textContent = $('duck').value;
   $('wake_on').checked = (s.wake_enabled ?? 1) ? true : false;
-  $('wake_threshold').value = s.wake_threshold ?? 50;
-  $('wtv').textContent = ((s.wake_threshold ?? 50) / 100).toFixed(2);
-  $('ww_name').textContent = s.wake_words || '';
+  const wakePct = s.wake_threshold ?? 50;
+  $('wake_threshold').value = wakePct;
+  $('wtv').textContent = (wakePct / 100).toFixed(2);
+  $('wake_pinyin').value = s.wake_pinyin || '';
+  $('wake_display').value = s.wake_display || '';
+  $('ww_name').textContent = s.wake_display || s.wake_words || '';
+  renderWakeRegistration(s);
 
   /* 系统 */
   if (s.api) $('api').value = s.api;
@@ -115,11 +119,64 @@ function renderStatusKV(s) {
   const rows = [
     ['板型', s.board], ['固件', s.version], ['MAC', s.mac],
     ['主题', s.theme], ['亮度', s.brightness], ['音量', s.volume],
-    ['唤醒词', s.wake_words || '-'], ['聊天样式', STYLES[s.chat_style ?? 0]?.name || '-'],
+    ['唤醒词', (s.wake_display || '-') + (s.wake_pinyin ? '（' + s.wake_pinyin + '）' : '')],
+    ['唤醒词注册', s.wake_registration_state === 'failed'
+      ? ('失败：' + (s.wake_registration_error_name || s.wake_registration_error))
+      : (s.wake_registration_state === 'registered' ? '已注册' : '未注册')],
+    ['聊天样式', STYLES[s.chat_style ?? 0]?.name || '-'],
     ['指数', s.standby_symbols], ['服务', s.api], ['上次重启', s.last_reset],
   ];
   $('status_kv').innerHTML = rows
     .map(([k, v]) => `<div class="k">${k}</div><div class="v">${v ?? '-'}</div>`).join('');
+}
+
+/* ---------------- 唤醒词配置 ---------------- */
+const WAKE_REG_STATE = { registered: '已注册', failed: '注册失败', uninitialized: '未注册' };
+
+function renderWakeRegistration(s) {
+  const state = s.wake_registration_state || 'uninitialized';
+  let text = WAKE_REG_STATE[state] || '未注册';
+  if (state === 'registered' && s.wake_registered_command) {
+    text += '：' + s.wake_registered_command;
+  } else if (state === 'failed') {
+    text += '：' + (s.wake_registration_error_name || ('0x' + Number(s.wake_registration_error || 0).toString(16)));
+  }
+  $('wake_reg').textContent = text;
+  $('wake_reg').style.color = state === 'failed' ? 'var(--danger)' : '';
+}
+
+function setWakeLocked(locked) {
+  ['wake_pinyin', 'wake_display', 'wake_threshold'].forEach((id) => { $(id).disabled = locked; });
+  $('wake_save').disabled = locked;
+}
+
+async function saveWake() {
+  const msg = $('wake_msg');
+  const body = {
+    wake_pinyin: $('wake_pinyin').value.trim(),
+    wake_display: $('wake_display').value.trim(),
+    wake_threshold: +$('wake_threshold').value,
+  };
+  msg.className = 'tip';
+  msg.textContent = '保存中…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) {
+      msg.textContent = '保存失败：' + (j.error || r.status) + (j.message ? ' — ' + j.message : '');
+      msg.className = 'tip warn';
+      return;
+    }
+    msg.textContent = `已保存，正在重启…（生效阈值 ${j.wake_threshold}%）`;
+    msg.className = 'tip ok';
+    setWakeLocked(true);
+    setTimeout(() => { setWakeLocked(false); load(); }, 9000);
+  } catch (e) {
+    msg.textContent = '保存失败：设备无响应';
+    msg.className = 'tip warn';
+  }
 }
 
 /* ---------------- 聊天样式 ---------------- */
@@ -219,7 +276,8 @@ $('standby_on').onchange = (e) => { queueSave({ standby: e.target.checked ? 1 : 
 $('standby_city').onchange = (e) => queueSave({ standby_city: e.target.value.trim() });
 $('standby_symbols').onchange = (e) => { queueSave({ standby_symbols: e.target.value.trim() }); S.standby_symbols = e.target.value; renderMock(S); };
 $('wake_on').onchange = (e) => queueSave({ wake_enabled: e.target.checked ? 1 : 0 }, { delay: 0 });
-$('wake_threshold').oninput = (e) => { $('wtv').textContent = ((+e.target.value) / 100).toFixed(2); queueSave({ wake_threshold: +e.target.value }); };
+$('wake_threshold').oninput = (e) => { $('wtv').textContent = ((+e.target.value) / 100).toFixed(2); };
+$('wake_save').onclick = saveWake;
 $('api').onchange = (e) => queueSave({ api: e.target.value.trim() }, { delay: 0 });
 
 /* ---------------- 图片 ---------------- */

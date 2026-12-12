@@ -679,6 +679,20 @@ bool AudioService::SetWakeWordThreshold(float threshold) {
     return false;
 }
 
+WakeWordEngineKind AudioService::GetWakeWordEngineKind() const {
+    if (audio_engine_) {
+        return audio_engine_->GetWakeWordEngineKind();
+    }
+    return WakeWordEngineKind::kNone;
+}
+
+WakeWordRegistrationInfo AudioService::GetWakeWordRegistration() const {
+    if (audio_engine_) {
+        return audio_engine_->GetWakeWordRegistration();
+    }
+    return {};
+}
+
 void AudioService::EnableWakeWordDetection(bool enable) {
     ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
     if (enable) {

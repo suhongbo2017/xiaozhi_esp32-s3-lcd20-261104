@@ -76,6 +76,10 @@ public:
     void SetWakeWordEnabled(bool enabled);
     float WakeWordThreshold() const { return wake_word_threshold_; }
     bool SetWakeWordThreshold(float threshold);
+    /** 当前引擎与按引擎夹取后的阈值（网页响应/日志共用） */
+    WakeWordEngineKind WakeWordEngine() const { return audio_service_.GetWakeWordEngineKind(); }
+    float ClampWakeWordThreshold(float threshold) const;
+    WakeWordRegistrationInfo WakeWordRegistration() const { return audio_service_.GetWakeWordRegistration(); }
     std::vector<std::string> GetWakeWords();
     bool IsVoiceDetected() const { return audio_service_.IsVoiceDetected(); }
     

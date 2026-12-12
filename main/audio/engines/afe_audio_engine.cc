@@ -315,6 +315,36 @@ void AfeAudioEngine::UpdateAecState() {
     afe_control_dirty_ = true;
 }
 
+WakeWordEngineKind AfeAudioEngine::GetWakeWordEngineKind() const {
+    switch (wake_detector_) {
+        case WakeDetector::kMultiNet:
+            return WakeWordEngineKind::kMultiNet;
+        case WakeDetector::kWakeNet:
+            return WakeWordEngineKind::kWakeNet;
+        default:
+            return WakeWordEngineKind::kNone;
+    }
+}
+
+WakeWordRegistrationInfo AfeAudioEngine::GetWakeWordRegistration() const {
+    WakeWordRegistrationInfo info;
+    if (custom_wake_word_ != nullptr) {
+        info.state = static_cast<int>(custom_wake_word_->GetRegistrationState());
+        info.error = static_cast<int>(custom_wake_word_->GetRegistrationError());
+        info.command = custom_wake_word_->GetRegisteredCommand();
+    } else if (wake_detector_ == WakeDetector::kWakeNet) {
+        /* WakeNet ships a fixed model: its built-in words are always active. */
+        info.state = 1;
+        for (const auto& word : wake_words_) {
+            if (!info.command.empty()) {
+                info.command += " / ";
+            }
+            info.command += word;
+        }
+    }
+    return info;
+}
+
 bool AfeAudioEngine::SetWakeWordThreshold(float threshold) {
     if (wake_detector_ == WakeDetector::kMultiNet) {
         if (custom_wake_word_ == nullptr) {

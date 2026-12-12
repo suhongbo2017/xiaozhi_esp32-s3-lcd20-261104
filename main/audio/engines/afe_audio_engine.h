@@ -44,6 +44,8 @@ public:
 
     const std::vector<std::string>& GetWakeWords() const override { return wake_words_; }
     bool SetWakeWordThreshold(float threshold) override;
+    WakeWordEngineKind GetWakeWordEngineKind() const override;
+    WakeWordRegistrationInfo GetWakeWordRegistration() const override;
 
     void EncodeWakeWordData() override;
     bool GetWakeWordOpus(std::vector<uint8_t>& opus) override;

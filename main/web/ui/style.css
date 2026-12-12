@@ -55,6 +55,7 @@ button:active{transform:scale(.99)}
 button.ghost{background:#1b3350;color:#cfe3f7;font-weight:600}
 button.danger{background:#43222a;color:#ff9a9a}
 button.warn{background:#4a3a12;color:var(--warn)}
+button:disabled,input:disabled{opacity:.5;pointer-events:none}
 .btnrow{display:flex;gap:8px;margin-top:8px}
 .btnrow button{flex:1;margin:0}
 

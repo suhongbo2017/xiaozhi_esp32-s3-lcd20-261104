@@ -101,6 +101,32 @@ std::string BuildStatusJson() {
     auto& app = Application::GetInstance();
     cJSON_AddNumberToObject(root, "wake_enabled", app.WakeWordEnabled() ? 1 : 0);
     cJSON_AddNumberToObject(root, "wake_threshold", (int)(app.WakeWordThreshold() * 100 + 0.5f));
+
+    /* 生效中的唤醒词：NVS 优先，未设置时回退到 Kconfig 默认值（与 CustomWakeWord 一致） */
+    Settings wake_settings("wake", false);
+    std::string wake_pinyin = wake_settings.GetString("pinyin");
+    std::string wake_display = wake_settings.GetString("display");
+#ifdef CONFIG_CUSTOM_WAKE_WORD
+    if (wake_pinyin.empty()) {
+        wake_pinyin = CONFIG_CUSTOM_WAKE_WORD;
+    }
+    if (wake_display.empty()) {
+        wake_display = CONFIG_CUSTOM_WAKE_WORD_DISPLAY;
+    }
+#endif
+    cJSON_AddStringToObject(root, "wake_pinyin", wake_pinyin.c_str());
+    cJSON_AddStringToObject(root, "wake_display", wake_display.c_str());
+
+    const WakeWordRegistrationInfo registration = app.WakeWordRegistration();
+    const char* registration_state = registration.state == 1   ? "registered"
+                                     : registration.state == 2 ? "failed"
+                                                               : "uninitialized";
+    cJSON_AddStringToObject(root, "wake_registration_state", registration_state);
+    cJSON_AddNumberToObject(root, "wake_registration_error", registration.error);
+    cJSON_AddStringToObject(root, "wake_registration_error_name",
+                            esp_err_to_name(static_cast<esp_err_t>(registration.error)));
+    cJSON_AddStringToObject(root, "wake_registered_command", registration.command.c_str());
+
     std::string wake_words;
     for (auto& w : app.GetWakeWords()) {
         if (!wake_words.empty()) {
@@ -179,6 +205,155 @@ esp_err_t HandleChatTest(httpd_req_t* req) {
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, "{\"ok\":true}");
     return ESP_OK;
+}
+
+/* ---------------- 唤醒词配置（M3） ----------------
+ * 校验全部通过后才写 NVS；失败返回 400/500 JSON 且不重启；成功后先发响应，
+ * 再由独立任务延迟重启。
+ */
+
+/* nvs_set_str() 文档：字符串最大长度（含结尾 '\0'）为 4000 字节。 */
+constexpr size_t kMaxNvsStringBytes = 4000 - 1;
+constexpr size_t kMaxWakeDisplayBytes = 32;
+constexpr size_t kMaxSettingsBodyBytes = 4096;
+
+bool IsLowerAscii(char c) {
+    return c >= 'a' && c <= 'z';
+}
+
+/* ^[a-z]+( [a-z]+)*$，并限制在 NVS 字符串上限内（ASCII，1 字符 = 1 字节）。 */
+bool ValidWakePinyin(const std::string& value) {
+    if (value.empty() || value.size() > kMaxNvsStringBytes) {
+        return false;
+    }
+    bool expect_letter = true;
+    for (size_t i = 0; i < value.size(); i++) {
+        const char c = value[i];
+        if (expect_letter) {
+            if (!IsLowerAscii(c)) {
+                return false;
+            }
+            expect_letter = false;
+        } else if (c == ' ') {
+            if (i + 1 >= value.size()) {
+                return false;
+            }
+            expect_letter = true;
+        } else if (!IsLowerAscii(c)) {
+            return false;
+        }
+    }
+    return !expect_letter;
+}
+
+/* 严格 UTF-8：拒绝非法首字节、缺失/错误的续字节、过长编码、代理区与超出 U+10FFFF。 */
+bool ValidUtf8(const std::string& value) {
+    size_t i = 0;
+    while (i < value.size()) {
+        const unsigned char c = static_cast<unsigned char>(value[i]);
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        size_t extra;
+        uint32_t codepoint;
+        uint32_t minimum;
+        if ((c & 0xE0) == 0xC0) {
+            extra = 1;
+            codepoint = c & 0x1Fu;
+            minimum = 0x80;
+        } else if ((c & 0xF0) == 0xE0) {
+            extra = 2;
+            codepoint = c & 0x0Fu;
+            minimum = 0x800;
+        } else if ((c & 0xF8) == 0xF0) {
+            extra = 3;
+            codepoint = c & 0x07u;
+            minimum = 0x10000;
+        } else {
+            return false;
+        }
+        if (i + extra >= value.size()) {
+            return false;
+        }
+        for (size_t k = 1; k <= extra; k++) {
+            const unsigned char cc = static_cast<unsigned char>(value[i + k]);
+            if ((cc & 0xC0) != 0x80) {
+                return false;
+            }
+            codepoint = (codepoint << 6) | (cc & 0x3Fu);
+        }
+        if (codepoint < minimum || codepoint > 0x10FFFF ||
+            (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+            return false;
+        }
+        i += extra + 1;
+    }
+    return true;
+}
+
+bool ParseWakeThresholdPercent(const cJSON* item, int* out, std::string* message) {
+    if (!cJSON_IsNumber(item)) {
+        *message = "wake_threshold must be an integer percent (1-99)";
+        return false;
+    }
+    const double raw = item->valuedouble;
+    if (raw < 1.0 || raw > 99.0 || raw != static_cast<double>(static_cast<int>(raw))) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "wake_threshold must be an integer percent in [1,99], got %g", raw);
+        *message = buf;
+        return false;
+    }
+    *out = static_cast<int>(raw);
+    return true;
+}
+
+esp_err_t SendWakeError(httpd_req_t* req, const char* status, const char* code,
+                        const std::string& message) {
+    cJSON* resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", false);
+    cJSON_AddStringToObject(resp, "error", code);
+    cJSON_AddStringToObject(resp, "message", message.c_str());
+    char* out = cJSON_PrintUnformatted(resp);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    const esp_err_t err = httpd_resp_sendstr(req, out != nullptr ? out : "{\"ok\":false}");
+    cJSON_free(out);
+    cJSON_Delete(resp);
+    return err;
+}
+
+esp_err_t WriteWakeConfig(const std::string& pinyin, const std::string& display, int threshold_pct) {
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open("wake", NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_str(handle, "pinyin", pinyin.c_str());
+    if (err == ESP_OK) {
+        err = nvs_set_str(handle, "display", display.c_str());
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_i32(handle, "threshold", threshold_pct);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+void DelayedRebootTask(void*) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+}
+
+/* 响应已发出后才调用：把重启挪出 httpd 任务，避免提前掐断响应。 */
+void ScheduleReboot() {
+    if (xTaskCreate(DelayedRebootTask, "wake_reboot", 2048, nullptr, 5, nullptr) != pdPASS) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
 }
 
 esp_err_t HandleReboot(httpd_req_t* req) {
@@ -592,20 +767,100 @@ void ApplyTheme(const std::string& name) {
 }
 
 esp_err_t HandleSettings(httpd_req_t* req) {
-    char buf[1024];
-    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    if (len <= 0) {
-        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"empty body\"}");
-        return ESP_FAIL;
+    if (req->content_len == 0) {
+        return SendWakeError(req, "400 Bad Request", "empty_body", "request body is empty");
     }
-    buf[len] = '\0';
-    cJSON* root = cJSON_Parse(buf);
+    if (req->content_len >= kMaxSettingsBodyBytes) {
+        return SendWakeError(req, "413 Payload Too Large", "body_too_large",
+                             "settings body exceeds 4095 bytes");
+    }
+    std::vector<char> buf(req->content_len + 1);
+    size_t received = 0;
+    while (received < req->content_len) {
+        const int n = httpd_req_recv(req, buf.data() + received, req->content_len - received);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            return SendWakeError(req, "400 Bad Request", "bad_request", "failed to read request body");
+        }
+        received += static_cast<size_t>(n);
+    }
+    buf[received] = '\0';
+    cJSON* root = cJSON_Parse(buf.data());
     if (root == nullptr) {
-        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad json\"}");
-        return ESP_FAIL;
+        return SendWakeError(req, "400 Bad Request", "bad_json", "request body is not valid JSON");
     }
 
     auto& board = Board::GetInstance();
+
+    auto* wake_pinyin = cJSON_GetObjectItem(root, "wake_pinyin");
+    auto* wake_display = cJSON_GetObjectItem(root, "wake_display");
+    auto* wake_threshold = cJSON_GetObjectItem(root, "wake_threshold");
+    auto* wake_enabled = cJSON_GetObjectItem(root, "wake_enabled");
+
+    /* 唤醒词全量配置：网页「保存并重启」会同时带三个字段。 */
+    const bool full_wake_config = wake_pinyin != nullptr || wake_display != nullptr;
+    std::string wake_pinyin_text;
+    std::string wake_display_text;
+    int wake_threshold_pct = 0;
+
+    /* 先全部校验；任何一项不合法都直接 400，不写 NVS、不重启。 */
+    if (full_wake_config) {
+        if (!cJSON_IsString(wake_pinyin)) {
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_pinyin",
+                                 "wake_pinyin is required and must be a string");
+        }
+        wake_pinyin_text = wake_pinyin->valuestring;
+        if (!ValidWakePinyin(wake_pinyin_text)) {
+            char message[192];
+            snprintf(message, sizeof(message),
+                     "wake_pinyin must match ^[a-z]+( [a-z]+)*$: lowercase ASCII letters separated by "
+                     "single spaces, 1-%u bytes (got %u bytes)",
+                     static_cast<unsigned>(kMaxNvsStringBytes),
+                     static_cast<unsigned>(wake_pinyin_text.size()));
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_pinyin", message);
+        }
+
+        if (!cJSON_IsString(wake_display)) {
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_display",
+                                 "wake_display is required and must be a string");
+        }
+        wake_display_text = wake_display->valuestring;
+        if (!ValidUtf8(wake_display_text)) {
+            char message[128];
+            snprintf(message, sizeof(message), "wake_display must be valid UTF-8 (got %u bytes)",
+                     static_cast<unsigned>(wake_display_text.size()));
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_display", message);
+        }
+        if (wake_display_text.empty() || wake_display_text.size() > kMaxWakeDisplayBytes) {
+            char message[128];
+            snprintf(message, sizeof(message), "wake_display must be 1-%u bytes (got %u bytes)",
+                     static_cast<unsigned>(kMaxWakeDisplayBytes),
+                     static_cast<unsigned>(wake_display_text.size()));
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_display", message);
+        }
+
+        if (wake_threshold == nullptr) {
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_threshold",
+                                 "wake_threshold (integer percent 1-99) is required when changing the "
+                                 "wake word");
+        }
+    }
+
+    if (wake_threshold != nullptr) {
+        std::string message;
+        if (!ParseWakeThresholdPercent(wake_threshold, &wake_threshold_pct, &message)) {
+            cJSON_Delete(root);
+            return SendWakeError(req, "400 Bad Request", "invalid_wake_threshold", message);
+        }
+    }
 
     auto* theme = cJSON_GetObjectItem(root, "theme");
     if (cJSON_IsString(theme)) {
@@ -643,18 +898,8 @@ esp_err_t HandleSettings(httpd_req_t* req) {
     }
 
     auto* led_mode = cJSON_GetObjectItem(root, "led_mode");
-    auto* wake_enabled = cJSON_GetObjectItem(root, "wake_enabled");
-    auto* wake_threshold = cJSON_GetObjectItem(root, "wake_threshold");
-    if (cJSON_IsNumber(wake_enabled) || cJSON_IsNumber(wake_threshold)) {
-        auto& app = Application::GetInstance();
-        if (cJSON_IsNumber(wake_threshold)) {
-            app.SetWakeWordThreshold(wake_threshold->valueint / 100.0f);
-        }
-        if (cJSON_IsNumber(wake_enabled)) {
-            app.SetWakeWordEnabled(wake_enabled->valueint != 0);
-        }
-        ESP_LOGI(TAG, "wake -> %d threshold=%d", (int)app.WakeWordEnabled(),
-                 (int)(app.WakeWordThreshold() * 100 + 0.5f));
+    if (cJSON_IsNumber(wake_enabled)) {
+        Application::GetInstance().SetWakeWordEnabled(wake_enabled->valueint != 0);
     }
 
     auto* standby = cJSON_GetObjectItem(root, "standby");
@@ -687,6 +932,44 @@ esp_err_t HandleSettings(httpd_req_t* req) {
             display->ApplyChatStyle();
         }
         ESP_LOGI(TAG, "chat style -> %d", idx);
+    }
+
+    if (full_wake_config) {
+        auto& app = Application::GetInstance();
+        const int applied_pct =
+            static_cast<int>(app.ClampWakeWordThreshold(wake_threshold_pct / 100.0f) * 100 + 0.5f);
+        const esp_err_t write_err =
+            WriteWakeConfig(wake_pinyin_text, wake_display_text, applied_pct);
+        if (write_err != ESP_OK) {
+            char message[128];
+            snprintf(message, sizeof(message), "failed to write namespace 'wake': %s",
+                     esp_err_to_name(write_err));
+            cJSON_Delete(root);
+            return SendWakeError(req, "500 Internal Server Error", "nvs_write_failed", message);
+        }
+
+        cJSON* resp = cJSON_CreateObject();
+        cJSON_AddBoolToObject(resp, "ok", true);
+        cJSON_AddBoolToObject(resp, "reboot", true);
+        cJSON_AddStringToObject(resp, "wake_pinyin", wake_pinyin_text.c_str());
+        cJSON_AddStringToObject(resp, "wake_display", wake_display_text.c_str());
+        cJSON_AddNumberToObject(resp, "wake_threshold", applied_pct);
+        char* out = cJSON_PrintUnformatted(resp);
+        httpd_resp_set_type(req, "application/json");
+        const esp_err_t send_err = httpd_resp_sendstr(req, out != nullptr ? out : "{\"ok\":true}");
+        cJSON_free(out);
+        cJSON_Delete(resp);
+        cJSON_Delete(root);
+        ESP_LOGI(TAG, "wake config saved: pinyin='%s' display='%s' threshold=%d%%",
+                 wake_pinyin_text.c_str(), wake_display_text.c_str(), applied_pct);
+        if (send_err == ESP_OK) {
+            ScheduleReboot();
+        }
+        return ESP_OK;
+    }
+
+    if (wake_threshold != nullptr) {
+        Application::GetInstance().SetWakeWordThreshold(wake_threshold_pct / 100.0f);
     }
 
     cJSON_Delete(root);

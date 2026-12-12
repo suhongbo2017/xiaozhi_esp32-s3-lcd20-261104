@@ -131,6 +131,10 @@ public:
     std::vector<std::string> GetWakeWords() const;
     /** 唤醒词检测阈值 0.4~0.9999（AfeAudioEngine 支持时才生效） */
     bool SetWakeWordThreshold(float threshold);
+    /** 当前实际唤醒引擎（用于按引擎选择阈值下限） */
+    WakeWordEngineKind GetWakeWordEngineKind() const;
+    /** 自定义唤醒词注册结果（网页展示） */
+    WakeWordRegistrationInfo GetWakeWordRegistration() const;
     void ReleaseWakeWordResources();
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
