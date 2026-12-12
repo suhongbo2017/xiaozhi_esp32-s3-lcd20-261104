@@ -51,7 +51,9 @@
 
 /* ES8311 PA 控制引脚（接 NS4150B SD 脚） */
 #define AUDIO_CODEC_PA_PIN GPIO_NUM_8
-#define AUDIO_CODEC_ES8311_ADDR ES8311_CODEC_DEFAULT_ADDR  // AD0=GND → 0x18
+/* esp_codec_dev 使用 8-bit 地址并内部 >>1：0x30 → 7-bit 0x18（AD0=GND）。
+ * 板级探测见 esp32s3_lcd_ui_board.cc（先探 7-bit 0x18，再 0x30）。 */
+#define AUDIO_CODEC_ES8311_ADDR ES8311_CODEC_DEFAULT_ADDR
 
 /* 单麦配置，不需要声学参考声道回声消除 */
 #define AUDIO_INPUT_REFERENCE    false

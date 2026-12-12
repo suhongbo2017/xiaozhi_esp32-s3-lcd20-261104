@@ -20,6 +20,16 @@
 因此不移植 LCD20 的 ST7789 240×320、NS4168 + PDM 麦和 GPIO18 灯执行器
 （GPIO18 在本板是屏幕 SPI CLK）。
 
+### 音频说明
+
+- ES8311 的 AD0 接地 → 7-bit I2C 地址 `0x18`。`esp_codec_dev` 使用 8-bit
+  地址并在内部右移一位，所以给 `Es8311AudioCodec` 的是 `0x30`。
+- 板级启动时先探测 7-bit `0x18`，再探测 `0x30`；探测不到就退回
+  `NoAudioCodecSimplex` 并打印警告，不再让 `Es8311AudioCodec` 的构造函数
+  断言重启。
+- ES8311 双工要求输入/输出同一采样率，因此 codec 按 24kHz 双工运行；麦克风
+  24kHz 由 `AudioService` 自动重采样到 16kHz。
+
 ## 从 LCD20 移植的功能
 
 - 微信消息气泡样式（`CONFIG_USE_WECHAT_MESSAGE_STYLE=y`）。
@@ -35,6 +45,8 @@
 - 底部提示文案缩短为“说“你好小智””。
 - 二维码缩到 112×112，URL 单行裁切，隐藏“手机扫一扫”提示行。
 - 微信气泡隐藏头像，保留气泡与小尾巴，正文可用宽度优先。
+- ES8311 双工用 24kHz（麦克风由 AudioService 重采样到 16kHz），而不是
+  lcd-board 里 16k/24k 的不等采样率配置（`Es8311AudioCodec` 会断言）。
 
 ## 构建
 

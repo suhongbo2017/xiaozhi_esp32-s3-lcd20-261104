@@ -15,6 +15,7 @@
 #include "wifi_board.h"
 #include "audio_codec.h"
 #include "codecs/es8311_audio_codec.h"
+#include "codecs/no_audio_codec.h"
 #include "display/lcd_display.h"
 #include "system_reset.h"
 #include "application.h"
@@ -42,6 +43,10 @@
 
 #define TAG "Esp32S3LcdUiBoard"
 
+/* Es8311AudioCodec 断言输入/输出采样率相等：ES8311 双工只跑同一采样率。
+ * 取输出 24k 保证 TTS 质量，麦克风 24k 由 AudioService 重采样到 16k。 */
+static constexpr int kEs8311DuplexSampleRate = AUDIO_OUTPUT_SAMPLE_RATE;
+
 class Esp32S3LcdUiBoard : public WifiBoard {
 private:
     Button boot_button_;
@@ -50,6 +55,8 @@ private:
     std::unique_ptr<Button> stop_button_;
     LcdDisplay* display_ = nullptr;
     i2c_master_bus_handle_t i2c_bus_ = nullptr;
+    /* ES8311 的 esp_codec_dev 8-bit 从机地址；0 表示总线上未探测到 codec */
+    uint8_t es8311_addr_ = 0;
 
     void InitializeI2c() {
         i2c_master_bus_config_t i2c_bus_cfg = {};
@@ -63,12 +70,26 @@ private:
         i2c_bus_cfg.flags = { .enable_internal_pullup = 1 };
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_));
 
-        esp_err_t err = i2c_master_probe(i2c_bus_, AUDIO_CODEC_ES8311_ADDR, 100);
-        if (err == ESP_OK) {
-            ESP_LOGI(TAG, "ES8311 found at 0x%02X", AUDIO_CODEC_ES8311_ADDR);
+        /* ES8311 AD0=GND 时 7-bit 地址为 0x18；i2c_master_probe() 用 7-bit 地址。
+         * 0x18 优先，0x30 兼容把 8-bit 地址直接当 7-bit 用的接线/旧配置。
+         * 注意 esp_codec_dev 内部会把传进来的地址 >>1，所以给 codec 的是 8-bit 形式。 */
+        static constexpr uint8_t kProbeAddrs[] = {0x18, 0x30};
+        uint8_t probe_addr = 0;
+        for (uint8_t addr : kProbeAddrs) {
+            esp_err_t err = i2c_master_probe(i2c_bus_, addr, 100);
+            if (err == ESP_OK) {
+                probe_addr = addr;
+                break;
+            }
+            ESP_LOGW(TAG, "ES8311 probe 0x%02X failed: %s", addr, esp_err_to_name(err));
+        }
+        if (probe_addr != 0) {
+            es8311_addr_ = static_cast<uint8_t>(probe_addr << 1);
+            ESP_LOGI(TAG, "ES8311 found at 7-bit 0x%02X (driver 8-bit addr 0x%02X)", probe_addr,
+                     es8311_addr_);
         } else {
-            ESP_LOGW(TAG, "ES8311 not found (0x%02X): %s", AUDIO_CODEC_ES8311_ADDR,
-                     esp_err_to_name(err));
+            ESP_LOGW(TAG, "ES8311 not found at 0x18/0x30; audio codec disabled, "
+                          "falling back to NoAudioCodecSimplex");
         }
     }
 
@@ -237,19 +258,28 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static Es8311AudioCodec audio_codec(
-            i2c_bus_,
-            I2C_NUM_0,
-            AUDIO_INPUT_SAMPLE_RATE,
-            AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_GPIO_MCLK,
-            AUDIO_I2S_GPIO_BCLK,
-            AUDIO_I2S_GPIO_WS,
-            AUDIO_I2S_GPIO_DOUT,
-            AUDIO_I2S_GPIO_DIN,
-            AUDIO_CODEC_PA_PIN,
-            AUDIO_CODEC_ES8311_ADDR,
-            AUDIO_INPUT_REFERENCE);
+        if (es8311_addr_ != 0) {
+            static Es8311AudioCodec audio_codec(
+                i2c_bus_,
+                I2C_NUM_0,
+                kEs8311DuplexSampleRate,
+                kEs8311DuplexSampleRate,
+                AUDIO_I2S_GPIO_MCLK,
+                AUDIO_I2S_GPIO_BCLK,
+                AUDIO_I2S_GPIO_WS,
+                AUDIO_I2S_GPIO_DOUT,
+                AUDIO_I2S_GPIO_DIN,
+                AUDIO_CODEC_PA_PIN,
+                es8311_addr_,
+                AUDIO_INPUT_REFERENCE);
+            return &audio_codec;
+        }
+        /* 没有 ES8311 时不要再构造 Es8311AudioCodec（会 assert 重启），
+         * 与 esp32s3-lcd 板一样退回 Simplex。 */
+        static NoAudioCodecSimplex audio_codec(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
+            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
         return &audio_codec;
     }
 
