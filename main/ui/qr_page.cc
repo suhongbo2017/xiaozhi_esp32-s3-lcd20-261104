@@ -108,7 +108,7 @@ bool QrPage::Show(Display* display, const std::string& url, int seconds) {
             ESP_LOGW(TAG, "no ip yet, cannot build admin url");
             return false;
         }
-        target = "http://" + ip + ":8080/";
+        target = "http://" + ip + "/";
     }
 
     DisplayLockGuard lock(display);
@@ -236,7 +236,7 @@ struct QrMcpRegistrar {
         McpServer::GetInstance().AddTool(
             "self.screen.show_qrcode",
             "在设备屏幕上显示一个二维码，手机扫一下就能打开设备的网页设置页面"
-            "（http://设备IP:8080/）。"
+            "（http://设备IP/）。"
             "当用户说「显示二维码」「二维码」「怎么设置」「怎么修改设置」「设置页面在哪」"
             "「手机怎么连」「扫个码」时调用本工具。"
             "Show a QR code on the screen that opens the device's web settings page.",

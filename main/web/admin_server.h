@@ -11,7 +11,7 @@
  * 可改项：主题(light/dark)、亮度、音量、音乐 ducking、状态灯(颜色/关闭)、
  *         音乐服务地址、唤醒词开关。
  *
- * 端口 8080（80 端口留给配网页 ConfigServer，避免冲突）。
+ * 端口 80（http://<ip>/ 直接打开；本仓库没有配网页 ConfigServer，80 空闲）。
  */
 class AdminServer {
 public:

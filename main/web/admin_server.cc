@@ -702,14 +702,16 @@ bool AdminServer::Start() {
         return true;
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.server_port = 8080;
-    config.ctrl_port = 32769;
+    config.server_port = 80;    /* 直接 http://<ip>/ 打开管理页；本仓库没有配网页 ConfigServer，80 未被占用 */
+    config.ctrl_port = 32769;   /* 不用默认 32768，避免与其它 httpd 实例冲突 */
     config.max_uri_handlers = 20;   /* 现在有 11 个 URI（GET/POST 分开算），默认 8 不够 */
     config.lru_purge_enable = true;
     config.stack_size = 8192;
 
-    if (httpd_start(&g_server, &config) != ESP_OK) {
-        ESP_LOGE(TAG, "failed to start admin server");
+    esp_err_t err = httpd_start(&g_server, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to start admin server on port %d/%d: %s (port in use?)", (int)config.server_port,
+                 (int)config.ctrl_port, esp_err_to_name(err));
         g_server = nullptr;
         return false;
     }
@@ -751,7 +753,7 @@ bool AdminServer::Start() {
     reg(&uri_gpio_post);
     reg(&uri_image_get);
     reg(&uri_image_post);
-    ESP_LOGI(TAG, "admin web: http://<device-ip>:8080/");
+    ESP_LOGI(TAG, "admin web: http://<device-ip>/ (port %d)", (int)config.server_port);
     return true;
 }
 
