@@ -18,7 +18,8 @@ extern "C" {
 #endif /* HAVE_LVGL */
 
 /**
- * 待机页（240x320）：大时钟 + 日期 + 天气 + 指数/个股。
+ * 待机页：大时钟 + 日期 + 天气 + 指数/个股（240x320）。
+ * 启用 CONFIG_LCD_UI_COMPACT 时使用 128x160 紧凑版式。
  *
  * 设计取舍（与 MusicPage 一致）：
  *  - 直接在**新建的 lv_screen** 上绘制，并挂到 display 的 screen 之上；

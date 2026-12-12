@@ -242,6 +242,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_ESP32S3_LCD_BOARD
         bool "ESP32-S3 LCD Board (1.77寸 ST7735S LCD)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_ESP32S3_LCD_UI
+        bool "ESP32-S3 LCD UI (1.77寸 ST7735 + LCD20 界面)"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD
         bool "Espressif ESP32-P4/P4X-Function-EV-Board"
         depends on IDF_TARGET_ESP32P4
@@ -774,10 +777,10 @@ endchoice
 
 
 choice DISPLAY_LCD_TYPE
-    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD || BOARD_TYPE_BREAD_COMPACT_ESP32_LCD || BOARD_TYPE_WDMOMO_CGC || BOARD_TYPE_BREAD_COMPACT_WIFI_CAM || BOARD_TYPE_ESP32S3_LCD_BOARD || BOARD_TYPE_ESP32S3_LCD20 || (BOARD_TYPE_WK_ESP32S3_DEV && WK_ESP32S3_DEV_DISPLAY_LCD)
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD || BOARD_TYPE_BREAD_COMPACT_ESP32_LCD || BOARD_TYPE_WDMOMO_CGC || BOARD_TYPE_BREAD_COMPACT_WIFI_CAM || BOARD_TYPE_ESP32S3_LCD_BOARD || BOARD_TYPE_ESP32S3_LCD_UI || BOARD_TYPE_ESP32S3_LCD20 || (BOARD_TYPE_WK_ESP32S3_DEV && WK_ESP32S3_DEV_DISPLAY_LCD)
     prompt "LCD Type"
-    default LCD_ST7789_240X320 if !BOARD_TYPE_ESP32S3_LCD_BOARD
-    default LCD_ST7735_128X160 if BOARD_TYPE_ESP32S3_LCD_BOARD
+    default LCD_ST7789_240X320 if !BOARD_TYPE_ESP32S3_LCD_BOARD && !BOARD_TYPE_ESP32S3_LCD_UI
+    default LCD_ST7735_128X160 if BOARD_TYPE_ESP32S3_LCD_BOARD || BOARD_TYPE_ESP32S3_LCD_UI
     help
         LCD Display Type
     config LCD_ST7789_240X320
@@ -815,6 +818,14 @@ choice DISPLAY_LCD_TYPE
     config LCD_CUSTOM
         bool "Custom LCD (自定义屏幕参数)"
 endchoice
+
+config LCD_UI_COMPACT
+    bool "Compact LCD UI layout"
+    default n
+    help
+        Use the compact 128x160 layout for the standby page, QR page and chat
+        bubbles. Enable only for small panels where the default 240x320
+        layout would be clipped; large panels keep the default layout.
 
 choice WK_BOARD_TYPE
     depends on BOARD_TYPE_WK_ESP32S3_DEV

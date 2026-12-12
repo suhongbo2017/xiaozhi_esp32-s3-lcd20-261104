@@ -609,11 +609,20 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     const bool is_system = strcmp(role, "system") == 0;
     const char* role_tag = is_user ? "user" : (is_system ? "system" : "assistant");
 
-    const int kAvatarSize = cs.avatar ? 26 : 0;
-    const int kAvatarGap = cs.avatar ? 6 : 0;
+#if CONFIG_LCD_UI_COMPACT
+    /* 128px 宽：26px 头像 + 气泡会挤掉一半正文，紧凑版不画头像，保留小尾巴 */
+    const bool show_avatar = false;
+    constexpr int kBubblePadH = 6;
+    constexpr int kBubblePadV = 4;
+    const int kTailExtra = cs.tail ? 4 : 0;
+#else
+    const bool show_avatar = cs.avatar;
     constexpr int kBubblePadH = 8;
     constexpr int kBubblePadV = 5;
     const int kTailExtra = cs.tail ? 6 : 0;    /* 小尾巴露在气泡外的部分 */
+#endif
+    const int kAvatarSize = show_avatar ? 26 : 0;
+    const int kAvatarGap = show_avatar ? 6 : 0;
     const lv_coord_t row_w = LV_HOR_RES - 2 * lvgl_theme->spacing(4);
     /* 文本可用宽度 = 行宽 - 头像 - 左右内边距 - 尾巴（气泡本身是内容自适应） */
     const lv_coord_t max_text_w =
@@ -652,7 +661,7 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
         lv_obj_center(av_text);
         return av;
     };
-    if (cs.avatar && !is_system && !is_user) {
+    if (show_avatar && !is_system && !is_user) {
         make_avatar("AI", 0x3A7AFE);
     }
 
@@ -728,7 +737,7 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
         lv_obj_move_background(tail);
     }
 
-    if (cs.avatar && !is_system && is_user) {
+    if (show_avatar && !is_system && is_user) {
         make_avatar("我", 0x07C160);
     }
 

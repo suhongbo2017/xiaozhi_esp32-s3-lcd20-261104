@@ -15,7 +15,16 @@
 #define TAG "QrPage"
 
 namespace {
-constexpr int kQrSize = 200;      /* 240x320 屏上 200px 的码最好扫 */
+/* 240x320 屏上 200px 的码最好扫；128x160 紧凑版缩到 112px，保证整码可见 */
+#if CONFIG_LCD_UI_COMPACT
+constexpr int kQrSize = 112;
+constexpr int kQrTop = 2;
+constexpr int kUrlBottom = 18;
+#else
+constexpr int kQrSize = 200;
+constexpr int kQrTop = 12;
+constexpr int kUrlBottom = 30;
+#endif
 constexpr uint16_t kWhite = 0xFFFF;
 constexpr uint16_t kBlack = 0x0000;
 
@@ -128,19 +137,31 @@ bool QrPage::Show(Display* display, const std::string& url, int seconds) {
         lv_obj_clear_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
 
         qr_ = lv_image_create(root_);
-        lv_obj_align(qr_, LV_ALIGN_TOP_MID, 0, 12);
+        lv_obj_align(qr_, LV_ALIGN_TOP_MID, 0, kQrTop);
 
         url_label_ = lv_label_create(root_);
         lv_label_set_text(url_label_, "");
+#if CONFIG_LCD_UI_COMPACT
+        lv_obj_set_width(url_label_, w - 8);
+#else
         lv_obj_set_width(url_label_, w - 16);
+#endif
         lv_obj_set_style_text_align(url_label_, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(url_label_, lv_color_hex(0x1B2B3D), 0);
-        lv_obj_align(url_label_, LV_ALIGN_BOTTOM_MID, 0, -30);
+#if CONFIG_LCD_UI_COMPACT
+        /* 128px 宽放不下两行 URL，单行裁切，避免压住二维码 */
+        lv_label_set_long_mode(url_label_, LV_LABEL_LONG_CLIP);
+#else
+        lv_label_set_long_mode(url_label_, LV_LABEL_LONG_WRAP);
+#endif
+        lv_obj_align(url_label_, LV_ALIGN_BOTTOM_MID, 0, -kUrlBottom);
 
+#if !CONFIG_LCD_UI_COMPACT
         lv_obj_t* tip = lv_label_create(root_);
         lv_label_set_text(tip, "手机扫一扫打开设置页");
         lv_obj_set_style_text_color(tip, lv_color_hex(0x5C7490), 0);
         lv_obj_align(tip, LV_ALIGN_BOTTOM_MID, 0, -10);
+#endif
     }
 
     int modules = 0;
@@ -156,7 +177,7 @@ bool QrPage::Show(Display* display, const std::string& url, int seconds) {
     dsc.data_size = kQrSize * kQrSize * 2;
     dsc.data = g_pixels;
     lv_image_set_src(qr_, &dsc);
-    lv_obj_align(qr_, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_align(qr_, LV_ALIGN_TOP_MID, 0, kQrTop);
     lv_obj_invalidate(qr_);
     lv_label_set_text(url_label_, target.c_str());
     lv_obj_clear_flag(root_, LV_OBJ_FLAG_HIDDEN);
