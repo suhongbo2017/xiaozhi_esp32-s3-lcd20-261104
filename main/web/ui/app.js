@@ -276,7 +276,7 @@ $('standby_on').onchange = (e) => { queueSave({ standby: e.target.checked ? 1 : 
 $('standby_city').onchange = (e) => queueSave({ standby_city: e.target.value.trim() });
 $('standby_symbols').onchange = (e) => { queueSave({ standby_symbols: e.target.value.trim() }); S.standby_symbols = e.target.value; renderMock(S); };
 $('wake_on').onchange = (e) => queueSave({ wake_enabled: e.target.checked ? 1 : 0 }, { delay: 0 });
-$('wake_threshold').oninput = (e) => { $('wtv').textContent = ((+e.target.value) / 100).toFixed(2); };
+$('wake_threshold').oninput = (e) => { $('wtv').textContent = ((+e.target.value) / 100).toFixed(2); queueSave({ wake_threshold: +e.target.value }); };
 $('wake_save').onclick = saveWake;
 $('api').onchange = (e) => queueSave({ api: e.target.value.trim() }, { delay: 0 });
 
