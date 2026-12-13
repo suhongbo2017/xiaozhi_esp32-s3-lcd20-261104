@@ -40,6 +40,19 @@ namespace {
 
 httpd_handle_t g_server = nullptr;
 
+/* 堆紧张时的兜底响应：handler 里绝不把 NULL 交给 httpd_resp_send/strlen，
+ * 也绝不让 bad_alloc/std::length_error 逃出 httpd 任务（逃出去就是 abort -> panic 重启）。 */
+esp_err_t SendOutOfMemory(httpd_req_t* req) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+}
+
+/* IDF 5.5 的 httpd_err_code_t 没有 503，这里手工置状态行。 */
+esp_err_t SendServerBusy(httpd_req_t* req) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"out_of_memory\"}");
+}
+
 /* 网页内容已拆到 main/web/ui/{index.html,style.css,app.js}，由 CMake EMBED_FILES 打包 */
 
 const char* LedModeToString(int mode) {
@@ -64,7 +77,18 @@ int HexToRgb(const std::string& hex, uint8_t* r, uint8_t* g, uint8_t* b) {
     return 1;
 }
 
+/* std::string / cJSON 分配失败时不能把异常抛给 httpd 任务：退化成空串，由 HandleStatus 回 500。 */
+std::string BuildStatusJsonImpl();
+
 std::string BuildStatusJson() {
+    try {
+        return BuildStatusJsonImpl();
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string BuildStatusJsonImpl() {
     auto& board = Board::GetInstance();
     Settings ui("ui", false);
     Settings music("music", false);
@@ -84,6 +108,9 @@ std::string BuildStatusJson() {
     }
 
     cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return {};
+    }
     cJSON_AddStringToObject(root, "board", BOARD_NAME);
     cJSON_AddStringToObject(root, "version", SystemInfo::GetUserAgent().c_str());
     cJSON_AddStringToObject(root, "mac", SystemInfo::GetMacAddress().c_str());
@@ -141,9 +168,12 @@ std::string BuildStatusJson() {
     cJSON_AddStringToObject(root, "standby_city", standby.city().c_str());
     cJSON_AddStringToObject(root, "standby_symbols", standby.symbols().c_str());
     char* out = cJSON_PrintUnformatted(root);
-    std::string json = out ? out : "{}";
-    cJSON_free(out);
     cJSON_Delete(root);
+    if (out == nullptr) {
+        return {};   /* 打印失败（heap 不够）：交给 HandleStatus 回 500，不再假装成功 */
+    }
+    std::string json = out;
+    cJSON_free(out);
     return json;
 }
 
@@ -512,7 +542,12 @@ esp_err_t HandleLog(httpd_req_t* req) {
     if (n <= 0 || n > 500) {
         n = 120;
     }
-    std::string text = LogBuffer::Tail(n);
+    std::string text;
+    try {
+        text = LogBuffer::Tail(n);
+    } catch (...) {   /* Tail 已自己吞掉 bad_alloc，这里只是兜底：异常不许出 httpd 任务 */
+        return SendServerBusy(req);
+    }
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, text.c_str(), text.size());
@@ -520,18 +555,45 @@ esp_err_t HandleLog(httpd_req_t* req) {
 
 /* 诊断：当前注册给大模型的 MCP 工具列表 */
 esp_err_t HandleMcpTools(httpd_req_t* req) {
-    cJSON* root = cJSON_CreateObject();
-    cJSON* arr = cJSON_AddArrayToObject(root, "tools");
-    for (const auto& name : McpServer::GetInstance().GetToolNames()) {
-        cJSON_AddItemToArray(arr, cJSON_CreateString(name.c_str()));
+    cJSON* root = nullptr;
+    char* out = nullptr;
+    try {
+        root = cJSON_CreateObject();
+        if (root == nullptr) {
+            return SendOutOfMemory(req);
+        }
+        cJSON* arr = cJSON_AddArrayToObject(root, "tools");
+        if (arr == nullptr) {
+            cJSON_Delete(root);
+            return SendOutOfMemory(req);
+        }
+        for (const auto& name : McpServer::GetInstance().GetToolNames()) {
+            cJSON* item = cJSON_CreateString(name.c_str());
+            if (item == nullptr) {
+                cJSON_Delete(root);
+                return SendOutOfMemory(req);
+            }
+            cJSON_AddItemToArray(arr, item);
+        }
+        cJSON_AddNumberToObject(root, "count", cJSON_GetArraySize(arr));
+        out = cJSON_PrintUnformatted(root);
+        if (out == nullptr) {
+            cJSON_Delete(root);
+            return SendOutOfMemory(req);
+        }
+        httpd_resp_set_type(req, "application/json");
+        const esp_err_t err = httpd_resp_sendstr(req, out);
+        cJSON_free(out);
+        out = nullptr;
+        cJSON_Delete(root);
+        return err;
+    } catch (...) {
+        if (out != nullptr) {
+            cJSON_free(out);
+        }
+        cJSON_Delete(root);
+        return SendServerBusy(req);
     }
-    cJSON_AddNumberToObject(root, "count", cJSON_GetArraySize(arr));
-    char* out = cJSON_PrintUnformatted(root);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr(req, out != nullptr ? out : "{}");
-    cJSON_free(out);
-    cJSON_Delete(root);
-    return ESP_OK;
 }
 
 /* 把管理页地址以二维码形式显示到设备屏幕
@@ -607,115 +669,160 @@ esp_err_t HandleLedClear(httpd_req_t* req) {
 
 esp_err_t HandleGpio(httpd_req_t* req) {
     auto& gpio = GpioControl::GetInstance();
-    httpd_resp_set_type(req, "application/json");
+    cJSON* root = nullptr;   /* 异常展开时要能回收：catch 里统一 cJSON_Delete */
+    try {
+        httpd_resp_set_type(req, "application/json");
 
-    if (req->method == HTTP_GET) {
-        cJSON* root = cJSON_CreateObject();
-        cJSON* arr = cJSON_AddArrayToObject(root, "devices");
-        for (const auto& d : gpio.Devices()) {
-            cJSON* item = cJSON_CreateObject();
-            cJSON_AddStringToObject(item, "name", d.name.c_str());
-            cJSON_AddNumberToObject(item, "gpio", d.gpio);
-            cJSON_AddBoolToObject(item, "active_high", d.active_high);
-            cJSON_AddBoolToObject(item, "initial_on", d.initial_on);
-            bool on = false;
-            gpio.GetState(d.name, &on);
-            cJSON_AddBoolToObject(item, "on", on);
-            cJSON_AddItemToArray(arr, item);
+        if (req->method == HTTP_GET) {
+            root = cJSON_CreateObject();
+            if (root == nullptr) {
+                return SendOutOfMemory(req);
+            }
+            cJSON* arr = cJSON_AddArrayToObject(root, "devices");
+            if (arr == nullptr) {
+                cJSON_Delete(root);
+                return SendOutOfMemory(req);
+            }
+            for (const auto& d : gpio.Devices()) {
+                cJSON* item = cJSON_CreateObject();
+                if (item == nullptr) {
+                    cJSON_Delete(root);
+                    return SendOutOfMemory(req);
+                }
+                cJSON_AddStringToObject(item, "name", d.name.c_str());
+                cJSON_AddNumberToObject(item, "gpio", d.gpio);
+                cJSON_AddBoolToObject(item, "active_high", d.active_high);
+                cJSON_AddBoolToObject(item, "initial_on", d.initial_on);
+                bool on = false;
+                gpio.GetState(d.name, &on);
+                cJSON_AddBoolToObject(item, "on", on);
+                cJSON_AddItemToArray(arr, item);
+            }
+            auto* reserved = cJSON_AddArrayToObject(root, "reserved");
+            auto* used = cJSON_AddArrayToObject(root, "used");
+            auto* avail = cJSON_AddArrayToObject(root, "available");
+            if (reserved == nullptr || used == nullptr || avail == nullptr) {
+                cJSON_Delete(root);
+                return SendOutOfMemory(req);
+            }
+            for (const auto& entry : Board::GetInstance().ReservedGpios()) {
+                cJSON_AddItemToArray(reserved, cJSON_CreateNumber(entry.first));
+            }
+            /* 说明栏：所有已占用引脚 + 原因 */
+            for (const auto& u : gpio.UsedPins()) {
+                cJSON* item = cJSON_CreateObject();
+                if (item == nullptr) {
+                    cJSON_Delete(root);
+                    return SendOutOfMemory(req);
+                }
+                cJSON_AddNumberToObject(item, "gpio", u.gpio);
+                cJSON_AddStringToObject(item, "reason", u.reason.c_str());
+                cJSON_AddItemToArray(used, item);
+            }
+            /* 下拉框：当前还能选的引脚 */
+            for (int pin : gpio.AvailablePins()) {
+                cJSON_AddItemToArray(avail, cJSON_CreateNumber(pin));
+            }
+            char* out = cJSON_PrintUnformatted(root);
+            if (out == nullptr) {
+                cJSON_Delete(root);
+                return SendOutOfMemory(req);
+            }
+            const esp_err_t send_err = httpd_resp_sendstr(req, out);
+            cJSON_free(out);
+            cJSON_Delete(root);
+            return send_err;
         }
-        auto* reserved = cJSON_AddArrayToObject(root, "reserved");
-        for (const auto& entry : Board::GetInstance().ReservedGpios()) {
-            cJSON_AddItemToArray(reserved, cJSON_CreateNumber(entry.first));
+
+        char buf[1024];
+        int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
+        if (len <= 0) {
+            httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"empty\"}");
+            return ESP_FAIL;
         }
-        /* 说明栏：所有已占用引脚 + 原因 */
-        auto* used = cJSON_AddArrayToObject(root, "used");
-        for (const auto& u : gpio.UsedPins()) {
-            cJSON* item = cJSON_CreateObject();
-            cJSON_AddNumberToObject(item, "gpio", u.gpio);
-            cJSON_AddStringToObject(item, "reason", u.reason.c_str());
-            cJSON_AddItemToArray(used, item);
+        buf[len] = 0;
+        root = cJSON_Parse(buf);
+        if (root == nullptr) {
+            httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad json\"}");
+            return ESP_FAIL;
         }
-        /* 下拉框：当前还能选的引脚 */
-        auto* avail = cJSON_AddArrayToObject(root, "available");
-        for (int pin : gpio.AvailablePins()) {
-            cJSON_AddItemToArray(avail, cJSON_CreateNumber(pin));
+
+        /* 即时控制：{"name":..,"state":..} */
+        auto* ctl_name = cJSON_GetObjectItem(root, "name");
+        auto* ctl_state = cJSON_GetObjectItem(root, "state");
+        if (cJSON_IsString(ctl_name) && cJSON_IsString(ctl_state)) {
+            std::string msg;
+            const bool ok = gpio.SetByState(ctl_name->valuestring, ctl_state->valuestring, &msg);
+            cJSON_Delete(root);
+            root = nullptr;
+            cJSON* resp = cJSON_CreateObject();
+            if (resp == nullptr) {
+                return SendOutOfMemory(req);
+            }
+            cJSON_AddBoolToObject(resp, "ok", ok);
+            cJSON_AddStringToObject(resp, "message", msg.c_str());
+            char* out = cJSON_PrintUnformatted(resp);
+            if (out == nullptr) {
+                cJSON_Delete(resp);
+                return SendOutOfMemory(req);
+            }
+            const esp_err_t send_err = httpd_resp_sendstr(req, out);
+            cJSON_free(out);
+            cJSON_Delete(resp);
+            return send_err;
         }
-        char* out = cJSON_PrintUnformatted(root);
-        httpd_resp_sendstr(req, out != nullptr ? out : "{}");
-        cJSON_free(out);
+
+        /* 保存配置 */
+        auto* devices = cJSON_GetObjectItem(root, "devices");
+        std::vector<GpioSwitchConfig> cfgs;
+        if (cJSON_IsArray(devices)) {
+            const int n = cJSON_GetArraySize(devices);
+            for (int i = 0; i < n; i++) {
+                const cJSON* it = cJSON_GetArrayItem(devices, i);
+                const cJSON* name = cJSON_GetObjectItem(it, "name");
+                const cJSON* pin = cJSON_GetObjectItem(it, "gpio");
+                if (!cJSON_IsString(name) || !cJSON_IsNumber(pin)) {
+                    continue;
+                }
+                if (name->valuestring[0] == 0) {
+                    continue;
+                }
+                GpioSwitchConfig cfg;
+                cfg.name = name->valuestring;
+                cfg.gpio = pin->valueint;
+                const cJSON* ah = cJSON_GetObjectItem(it, "active_high");
+                const cJSON* io = cJSON_GetObjectItem(it, "initial_on");
+                cfg.active_high = cJSON_IsBool(ah) ? cJSON_IsTrue(ah) : true;
+                cfg.initial_on = cJSON_IsBool(io) ? cJSON_IsTrue(io) : false;
+                cfgs.push_back(cfg);
+            }
+        }
         cJSON_Delete(root);
-        return ESP_OK;
-    }
+        root = nullptr;
 
-    char buf[1024];
-    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    if (len <= 0) {
-        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"empty\"}");
-        return ESP_FAIL;
-    }
-    buf[len] = 0;
-    cJSON* root = cJSON_Parse(buf);
-    if (root == nullptr) {
-        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"bad json\"}");
-        return ESP_FAIL;
-    }
-
-    /* 即时控制：{"name":..,"state":..} */
-    auto* ctl_name = cJSON_GetObjectItem(root, "name");
-    auto* ctl_state = cJSON_GetObjectItem(root, "state");
-    if (cJSON_IsString(ctl_name) && cJSON_IsString(ctl_state)) {
-        std::string msg;
-        bool ok = gpio.SetByState(ctl_name->valuestring, ctl_state->valuestring, &msg);
-        cJSON_Delete(root);
+        std::string error;
+        const bool ok = gpio.Save(cfgs, &error);
         cJSON* resp = cJSON_CreateObject();
+        if (resp == nullptr) {
+            return SendOutOfMemory(req);
+        }
         cJSON_AddBoolToObject(resp, "ok", ok);
-        cJSON_AddStringToObject(resp, "message", msg.c_str());
+        if (!ok) {
+            cJSON_AddStringToObject(resp, "error", error.c_str());
+        }
         char* out = cJSON_PrintUnformatted(resp);
-        httpd_resp_sendstr(req, out != nullptr ? out : "{\"ok\":false}");
+        if (out == nullptr) {
+            cJSON_Delete(resp);
+            return SendOutOfMemory(req);
+        }
+        const esp_err_t send_err = httpd_resp_sendstr(req, out);
         cJSON_free(out);
         cJSON_Delete(resp);
-        return ESP_OK;
+        return send_err;
+    } catch (...) {
+        cJSON_Delete(root);
+        return SendServerBusy(req);
     }
-
-    /* 保存配置 */
-    auto* devices = cJSON_GetObjectItem(root, "devices");
-    std::vector<GpioSwitchConfig> cfgs;
-    if (cJSON_IsArray(devices)) {
-        const int n = cJSON_GetArraySize(devices);
-        for (int i = 0; i < n; i++) {
-            const cJSON* it = cJSON_GetArrayItem(devices, i);
-            const cJSON* name = cJSON_GetObjectItem(it, "name");
-            const cJSON* pin = cJSON_GetObjectItem(it, "gpio");
-            if (!cJSON_IsString(name) || !cJSON_IsNumber(pin)) {
-                continue;
-            }
-            if (name->valuestring[0] == 0) {
-                continue;
-            }
-            GpioSwitchConfig cfg;
-            cfg.name = name->valuestring;
-            cfg.gpio = pin->valueint;
-            const cJSON* ah = cJSON_GetObjectItem(it, "active_high");
-            const cJSON* io = cJSON_GetObjectItem(it, "initial_on");
-            cfg.active_high = cJSON_IsBool(ah) ? cJSON_IsTrue(ah) : true;
-            cfg.initial_on = cJSON_IsBool(io) ? cJSON_IsTrue(io) : false;
-            cfgs.push_back(cfg);
-        }
-    }
-    cJSON_Delete(root);
-
-    std::string error;
-    bool ok = gpio.Save(cfgs, &error);
-    cJSON* resp = cJSON_CreateObject();
-    cJSON_AddBoolToObject(resp, "ok", ok);
-    if (!ok) {
-        cJSON_AddStringToObject(resp, "error", error.c_str());
-    }
-    char* out = cJSON_PrintUnformatted(resp);
-    httpd_resp_sendstr(req, out != nullptr ? out : "{\"ok\":false}");
-    cJSON_free(out);
-    cJSON_Delete(resp);
-    return ESP_OK;
 }
 
 /* 内嵌的网页文件（CMake 里通过 EMBED_FILES 打包，运行时直接从 flash 发送） */
@@ -748,7 +855,15 @@ esp_err_t HandleAppJs(httpd_req_t* req) {
 }
 
 esp_err_t HandleStatus(httpd_req_t* req) {
-    auto json = BuildStatusJson();
+    std::string json;
+    try {
+        json = BuildStatusJson();
+    } catch (...) {
+        return SendServerBusy(req);
+    }
+    if (json.empty()) {
+        return SendOutOfMemory(req);
+    }
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json.c_str(), json.size());
 }
@@ -988,6 +1103,7 @@ bool AdminServer::Start() {
     config.server_port = 8080;
     config.ctrl_port = 32769;
     config.max_uri_handlers = 20;   /* 现在有 11 个 URI（GET/POST 分开算），默认 8 不够 */
+    config.max_open_sockets = 4;    /* 默认 7 + 每连接任务栈太吃 SRAM；配合 lru_purge 让老连接先被清掉 */
     config.lru_purge_enable = true;
     config.stack_size = 8192;
 

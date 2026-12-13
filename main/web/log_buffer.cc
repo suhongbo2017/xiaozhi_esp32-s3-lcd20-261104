@@ -81,17 +81,35 @@ std::string Tail(int n) {
     if (g_buf == nullptr || n <= 0) {
         return {};
     }
-    std::string all;
+
+    /* reserve 放在锁外：若在临界区内抛 bad_alloc，异常展开会带着锁离开，之后所有日志都进不来。 */
+    size_t used = 0;
     portENTER_CRITICAL_SAFE(&g_lock);
-    all.reserve(g_used);
+    used = g_used;
+    portEXIT_CRITICAL_SAFE(&g_lock);
+    if (used == 0) {
+        return {};
+    }
+    std::string all;
+    try {
+        all.reserve(used);
+    } catch (...) {
+        /* 堆紧张：放弃预留，下面只填满现有容量（截断输出，不抛异常） */
+    }
+
+    portENTER_CRITICAL_SAFE(&g_lock);
+    const size_t count = (g_used < used) ? g_used : used;
     const size_t start = (g_head + kSize - g_used) % kSize;
-    for (size_t i = 0; i < g_used; i++) {
+    for (size_t i = 0; i < count; i++) {
+        if (all.size() == all.capacity()) {
+            break;   /* 预分配没成功：保留已复制的部分，绝不在此触发重新分配 */
+        }
         all.push_back(g_buf[(start + i) % kSize]);
     }
     portEXIT_CRITICAL_SAFE(&g_lock);
 
-    if (n <= 0) {
-        return all;
+    if (all.empty()) {
+        return {};
     }
     /* 从尾部往前数 n 个换行 */
     int lines = 0;
@@ -105,7 +123,8 @@ std::string Tail(int n) {
             }
         }
     }
-    return all.substr(pos);
+    all.erase(0, pos);   /* erase 只做 memmove，不重新分配，不会抛 */
+    return all;
 }
 
 }  // namespace LogBuffer
