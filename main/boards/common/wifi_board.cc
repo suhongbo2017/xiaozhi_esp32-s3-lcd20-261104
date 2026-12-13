@@ -4,6 +4,7 @@
 #include "application.h"
 #include "system_info.h"
 #include "settings.h"
+#include "web/admin_server.h"
 #include "assets/lang_config.h"
 
 #include <freertos/FreeRTOS.h>
@@ -173,6 +174,10 @@ void WifiBoard::StartWifiConfigMode() {
     Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
 #ifdef CONFIG_USE_HOTSPOT_WIFI_PROVISIONING
     auto& wifi_manager = WifiManager::GetInstance();
+
+    /* 配网页 ConfigServer 也监听 80：先停掉管理页，把端口让出来。
+     * 这里是所有配网入口（无 SSID / 连超时 / 按键）的唯一收敛点。 */
+    AdminServer::Stop();
 
     wifi_manager.StartConfigAp();
 

@@ -11,6 +11,7 @@
 #include "esp_wifi.h"
 #include "freertos/task.h"
 #include "wifi_manager.h"
+#include "web/admin_server.h"
 
 #define BLUFI_DEVICE_NAME "Xiaozhi-Blufi"
 
@@ -850,6 +851,8 @@ void Blufi::_handle_event(esp_blufi_cb_event_t event, esp_blufi_cb_param_t* para
                     wifi_manager.StartStation();
                     break;
                 case WIFI_MODE_AP:
+                    /* Blufi 也可能把设备切到 AP 配网：80 端口同样要先让出来 */
+                    AdminServer::Stop();
                     wifi_manager.StartConfigAp();
                     break;
                 case WIFI_MODE_APSTA:

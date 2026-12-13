@@ -33,12 +33,15 @@
 #include <vector>
 #include <cstring>
 #include <string>
+#include <mutex>
 
 #define TAG "AdminServer"
 
 namespace {
 
 httpd_handle_t g_server = nullptr;
+/* Start()/Stop() 会被不同任务调用（wifi 事件、按键任务、配网任务），串行化避免重复 httpd_start。 */
+std::mutex g_server_mutex;
 
 /* 堆紧张时的兜底响应：handler 里绝不把 NULL 交给 httpd_resp_send/strlen，
  * 也绝不让 bad_alloc/std::length_error 逃出 httpd 任务（逃出去就是 abort -> panic 重启）。 */
@@ -1096,11 +1099,12 @@ esp_err_t HandleSettings(httpd_req_t* req) {
 }  // namespace
 
 bool AdminServer::Start() {
+    std::lock_guard<std::mutex> lock(g_server_mutex);
     if (g_server != nullptr) {
         return true;
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.server_port = 8080;
+    config.server_port = 80;        /* 与配网页 ConfigServer 同端口：配网前由 Stop() 让出 */
     config.ctrl_port = 32769;
     config.max_uri_handlers = 20;   /* 现在有 11 个 URI（GET/POST 分开算），默认 8 不够 */
     config.max_open_sockets = 4;    /* 默认 7 + 每连接任务栈太吃 SRAM；配合 lru_purge 让老连接先被清掉 */
@@ -1150,7 +1154,26 @@ bool AdminServer::Start() {
     reg(&uri_gpio_post);
     reg(&uri_image_get);
     reg(&uri_image_post);
-    ESP_LOGI(TAG, "admin web: http://<device-ip>:8080/");
+    ESP_LOGI(TAG, "admin web: http://<device-ip>/");
+    return true;
+}
+
+bool AdminServer::Stop() {
+    std::lock_guard<std::mutex> lock(g_server_mutex);
+    if (g_server == nullptr) {
+        /* 未启动或已 Stop 过：直接忽略，配网路径每次都会调用到这里 */
+        ESP_LOGW(TAG, "admin web stop skipped: not running");
+        return false;
+    }
+    /* httpd_stop 会等 httpd 任务退出，所以绝不能在 handler 里调用本函数；
+     * 现有调用点只有配网入口（WifiBoard::StartWifiConfigMode / Blufi 切 AP）。 */
+    esp_err_t err = httpd_stop(g_server);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "admin web stop failed: %s (handle kept)", esp_err_to_name(err));
+        return false;
+    }
+    g_server = nullptr;
+    ESP_LOGI(TAG, "admin web stopped, port 80 released");
     return true;
 }
 
